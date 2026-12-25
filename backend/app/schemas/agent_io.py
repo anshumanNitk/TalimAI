@@ -115,3 +115,19 @@ class EvaluatorInput(AppModel):
 class EvaluatorOutput(AppModel):
     scorecard: ScoreCard
     notes: str = ""
+
+
+class EvaluatorDraft(AppModel):
+    """Flat structured output the model produces; validated into a ScoreCard."""
+
+    total_score: float
+    max_score: float
+    percentage: float
+    verdict: Literal["pass", "fail", "partial"]
+    dimension_scores: dict[str, float] = Field(default_factory=dict)
+    strengths: list[str] = Field(default_factory=list)
+    weaknesses: list[str] = Field(default_factory=list)
+    mistakes: list[dict[str, Any]] = Field(default_factory=list)
+    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    remarks: str = ""
+    improvement_suggestions: list[str] = Field(default_factory=list)

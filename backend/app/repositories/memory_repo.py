@@ -304,6 +304,14 @@ async def save_misconception(
     return misconception
 
 
+async def list_misconceptions(
+    session: AsyncSession, user_id: str
+) -> list[m.Misconception]:
+    stmt = select(orm.MisconceptionRow).where(orm.MisconceptionRow.user_id == user_id)
+    rows = (await session.execute(stmt)).scalars().all()
+    return [m.Misconception.model_validate(r.data) for r in rows]
+
+
 # ---------------------------------------------------------------------------
 # Gym progress / badges / championship
 # ---------------------------------------------------------------------------
