@@ -30,6 +30,18 @@ class Settings(BaseSettings):
     # Read from SARVAM_API_KEY. Never hardcode a value here.
     sarvam_api_key: SecretStr | None = None
 
+    # Sarvam model configuration (kept in config, not scattered in agents).
+    sarvam_chat_model: str = "sarvam-105b"
+    sarvam_chat_max_tokens: int = 2048
+    sarvam_chat_temperature: float | None = None
+    sarvam_chat_timeout_seconds: float = 60.0
+
+    # PostgreSQL in production (postgresql+asyncpg://...). Falls back to a local
+    # SQLite file for development when DATABASE_URL is not set.
+    database_url: str = Field(
+        default_factory=lambda: f"sqlite+aiosqlite:///{(BACKEND_DIR / 'talim.db').as_posix()}"
+    )
+
     # Local Next.js dev origins allowed to call this API.
     frontend_origins: list[str] = Field(
         default_factory=lambda: [

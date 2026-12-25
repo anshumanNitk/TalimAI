@@ -29,3 +29,10 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Generated smoke-test audio artifacts
+backend/scripts/_smoke_*.wav
+
+# Local development database
+*.db
+*.sqlite3
