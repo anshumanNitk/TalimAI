@@ -87,6 +87,18 @@ class TeacherResponse(AppModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+class TeacherDraft(AppModel):
+    """Flat structured output the model produces; validated into TeacherResponse."""
+
+    text: str
+    board: list[TeacherBoardBlock] = Field(default_factory=list)
+    tool_id: str | None = None
+    tool_action: Literal["open", "update", "close"] | None = None
+    tool_config: dict[str, Any] | None = None
+    tool_reason: str | None = None
+    question: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # Evaluator
 # ---------------------------------------------------------------------------

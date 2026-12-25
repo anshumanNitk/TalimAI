@@ -36,6 +36,7 @@ ToolId = Literal[
     "gym.kannada_round",
     "gym.maths_activity",
     "gym.coding_activity",
+    "gym.public_speaking_round",
     "assessment.academy_module_test",
 ]
 
@@ -131,6 +132,15 @@ class AcademyModuleTestConfig(AppModel):
     module_id: str | None = None
 
 
+class PublicSpeakingRoundConfig(AppModel):
+    """Settings for the public-speaking ``GymRoundView`` (speech) flow."""
+
+    situation_id: str
+    audience_name: str | None = None
+    opening_line: str | None = None
+    time_limit_seconds: int | None = Field(default=None, ge=0)
+
+
 # ---------------------------------------------------------------------------
 # Action variants (discriminated on tool_id)
 # ---------------------------------------------------------------------------
@@ -199,6 +209,11 @@ class AssessmentAcademyModuleTestAction(_UIActionBase):
     config: AcademyModuleTestConfig | None = None
 
 
+class GymPublicSpeakingRoundAction(_UIActionBase):
+    tool_id: Literal["gym.public_speaking_round"] = "gym.public_speaking_round"
+    config: PublicSpeakingRoundConfig | None = None
+
+
 UIAction = Annotated[
     Union[
         LessonGraphAction,
@@ -210,6 +225,7 @@ UIAction = Annotated[
         GymKannadaRoundAction,
         GymMathsActivityAction,
         GymCodingActivityAction,
+        GymPublicSpeakingRoundAction,
         AssessmentAcademyModuleTestAction,
     ],
     Field(discriminator="tool_id"),

@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import { AcademyApp } from '@/components/academy-app'
 import type { TrackId } from '@/lib/academy-data'
 
-const TRACK_IDS: TrackId[] = ['kannada', 'maths', 'coding']
+const TRACK_IDS: TrackId[] = ['kannada', 'maths', 'coding', 'public_speaking']
 
 export const metadata: Metadata = {
   title: 'Enter the Academy — Talim Academy',

@@ -32,7 +32,7 @@ export const LOOP_STEPS = [
 /* Ten-second taster                                                   */
 /* ------------------------------------------------------------------ */
 
-export const TASTER_ORDER: TrackId[] = ['kannada', 'maths', 'coding']
+export const TASTER_ORDER: TrackId[] = ['kannada', 'maths', 'coding', 'public_speaking']
 
 export interface TasterOption {
   text: string
@@ -106,6 +106,23 @@ print(largest)`,
     correct:
       '9. largest starts at 4, the loop swaps in 9, and 2 never beats it. The print sits outside the loop, so it runs once.',
     nudge: 'Read it line by line. largest starts at 4 → the loop meets 9 → then 2. What is left in largest?',
+  },
+  public_speaking: {
+    track: 'public_speaking',
+    label: 'Public Speaking',
+    kicker: 'Module 01 · Opening strong',
+    prompt: 'You have 30 seconds to open a talk. Which opening is strongest?',
+    options: [
+      { text: 'Good morning. Today I want to talk about something important that affects all of us.' },
+      { text: 'Last month our team lost 20 hours to one repetitive task. Here is how we got them back.' },
+      { text: 'First, let me introduce myself and give you some background about my role.' },
+    ],
+    answer: 1,
+    xp: 40,
+    successTitle: 'Strong opening',
+    correct:
+      'Yes — a concrete number and a promise. The audience knows exactly why to listen. Lead with the point, not the preamble.',
+    nudge: 'Which opening gives the audience a reason to listen in the first sentence? Look for a concrete fact.',
   },
 }
 

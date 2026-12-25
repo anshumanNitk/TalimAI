@@ -26,8 +26,8 @@ def test_registry_contains_existing_frontend_capabilities():
         "gym.coding_activity",
         "assessment.academy_module_test",
     } <= ids
-    # No public-speaking capability until a frontend component exists.
-    assert not any("public" in i for i in ids)
+    # Public-speaking capability is registered now that the frontend track exists.
+    assert "gym.public_speaking_round" in ids
 
 
 def test_available_capabilities_by_domain_and_stage():

@@ -155,7 +155,7 @@ def test_unknown_objective_rejected():
 def test_unsupported_playground_rejected():
     designer = LearningDesigner()
     draft = _sample_draft()
-    draft.gyms[0].situations[0].playground.playground_type = "public_speaking"
+    draft.gyms[0].situations[0].playground.playground_type = "language_sentence_builder"
     with pytest.raises(LearningDesignerError):
         designer.build_plan(_input(), draft)
 

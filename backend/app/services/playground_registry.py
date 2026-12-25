@@ -24,6 +24,7 @@ from app.schemas.ui_actions import (
     GymRoundConfig,
     MathsActivityConfig,
     MathsStudioConfig,
+    PublicSpeakingRoundConfig,
     SolveToolConfig,
     TraceToolConfig,
     UIAction,
@@ -157,6 +158,18 @@ _REGISTRY: dict[str, Capability] = {
         config_model=CodingActivityConfig,
         assessment_allowed=True,
         frontend_component="CodingActivity",
+    ),
+    "gym.public_speaking_round": Capability(
+        tool_id="gym.public_speaking_round",
+        description=(
+            "Conversational public-speaking Gym round with an audience/NPC, typed or "
+            "voice interaction, timer and scorecard. Use for a speaking situation."
+        ),
+        domains=frozenset({"public_speaking"}),
+        allowed_stages=frozenset({"gym"}),
+        config_model=PublicSpeakingRoundConfig,
+        assessment_allowed=True,
+        frontend_component="GymRoundView (public speaking)",
     ),
     "assessment.academy_module_test": Capability(
         tool_id="assessment.academy_module_test",

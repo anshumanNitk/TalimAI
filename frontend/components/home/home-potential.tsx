@@ -116,6 +116,7 @@ export function HomePotential() {
                 {track === 'kannada' && <KannadaPreview />}
                 {track === 'maths' && <MathsPreview />}
                 {track === 'coding' && <CodingPreview />}
+                {track === 'public_speaking' && <PublicSpeakingPreview />}
 
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t-2 border-border pt-4">
                   <p className="text-[13px] leading-relaxed text-muted">
@@ -313,6 +314,67 @@ function CodingPreview() {
       <p className="mt-3 text-[13px] leading-relaxed text-muted">
         A real problem from the coding studio: write it, run it, and pass every check before Sage moves on.
       </p>
+    </div>
+  )
+}
+
+function PublicSpeakingPreview() {
+  return (
+    <div className="flex flex-1 flex-col">
+      <div className="relative overflow-hidden border-2 border-border bg-screen p-4 md:p-5">
+        <div className="scanlines pointer-events-none absolute inset-0 opacity-15" aria-hidden="true" />
+        <div className="relative">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-display text-[9px] tracking-[0.16em] text-muted uppercase">
+              Module 01 · Opening strong
+            </span>
+            <span className="flex items-center gap-2 font-display text-[9px] tracking-[0.14em] text-primary uppercase">
+              <Equalizer active bars={3} className="h-3.5" />
+              Sage is listening
+            </span>
+          </div>
+
+          <p className="mt-5 text-lg leading-relaxed text-chalk md:text-xl">
+            &ldquo;Last month our team lost 20 hours to one repetitive task. Here is how we got them back.&rdquo;
+          </p>
+
+          <div className="mt-5 flex flex-wrap items-center gap-2 border-t-2 border-dashed border-border pt-4">
+            <span className="mr-1 font-display text-[9px] tracking-[0.14em] text-muted uppercase">The rule</span>
+            <span className="border border-border-strong bg-surface px-2 py-1 font-display text-[9px] tracking-[0.1em] text-foreground uppercase">
+              Point
+            </span>
+            <span className="text-primary" aria-hidden="true">
+              +
+            </span>
+            <span className="border border-primary bg-primary px-2 py-1 font-display text-[9px] tracking-[0.1em] text-primary-foreground uppercase">
+              Evidence
+            </span>
+            <span className="text-muted" aria-hidden="true">
+              →
+            </span>
+            <span className="font-display text-[9px] tracking-[0.1em] text-chalk uppercase">
+              a reason to listen
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-4 flex items-center gap-3 border-2 border-border bg-screen/60 p-3">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/scenes/onboarding.png"
+          alt=""
+          className="pixelated h-16 w-24 shrink-0 border-2 border-border object-cover"
+        />
+        <div className="min-w-0">
+          <p className="font-display text-[10px] leading-relaxed tracking-[0.1em] text-foreground uppercase">
+            Then: The Boardroom
+          </p>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted">
+            Sage drops you into a real meeting to give a two-minute update and handle questions.
+          </p>
+        </div>
+      </div>
     </div>
   )
 }

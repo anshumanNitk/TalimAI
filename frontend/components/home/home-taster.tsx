@@ -16,6 +16,7 @@ export function HomeTaster() {
     kannada: null,
     maths: null,
     coding: null,
+    public_speaking: null,
   })
 
   const question = TASTER[track]

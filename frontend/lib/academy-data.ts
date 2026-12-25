@@ -1,4 +1,4 @@
-export type TrackId = 'kannada' | 'maths' | 'coding'
+export type TrackId = 'kannada' | 'maths' | 'coding' | 'public_speaking'
 
 export interface Profile {
   name: string
@@ -32,6 +32,12 @@ export const TRACKS: { id: TrackId; name: string; tag: string; desc: string }[] 
     name: 'Coding',
     tag: 'Logic & code',
     desc: 'Write code, run samples and pass a test suite.',
+  },
+  {
+    id: 'public_speaking',
+    name: 'Public Speaking',
+    tag: 'Voice · en-IN',
+    desc: 'Present, persuade and handle questions with confidence.',
   },
 ]
 
@@ -72,6 +78,13 @@ export const TRACK_META: Record<TrackId, TrackMeta> = {
     footerNote: 'Practice IDE · Python & JavaScript',
     levels: ['Never written code', 'Tried a tutorial or two', 'Can write loops on my own'],
     goals: ['Write a loop that finds the largest number', 'Debug code by reading it closely', 'Pass a test suite in one submit'],
+  },
+  public_speaking: {
+    subjectLine: 'Public speaking — the skill that turns what you know into what others believe. Where are you starting from?',
+    buildLines: ['Reading your goal', 'Structuring your first talk', 'Tuning Sage for spoken delivery'],
+    footerNote: 'Voice practice · English · en-IN',
+    levels: ['I freeze in front of people', 'I can speak but ramble', 'I want to persuade and handle questions'],
+    goals: ['Present a project update to my team', 'Speak clearly in a meeting', 'Handle tough questions without panicking'],
   },
 }
 
@@ -488,6 +501,179 @@ export const GYM_ROUNDS: Record<string, GymRound> = {
 export const VILLAGE_MAP = {
   seed: 472819,
   gymHouseCount: 3,
+}
+
+/* ------------------------------------------------------------------ */
+/* Public speaking gym world                                           */
+/* ------------------------------------------------------------------ */
+
+export const PS_GYMS: GymSpot[] = [
+  {
+    id: 'pg1',
+    number: '01',
+    title: 'The Podium',
+    tagline: 'Open strong and land your first line',
+    x: 290,
+    y: 446,
+    roof: '#ffbd4a',
+    roofDark: '#d08e24',
+    wall: '#eadfc6',
+    kind: 'house',
+    requires: [],
+  },
+  {
+    id: 'pg2',
+    number: '02',
+    title: 'The Boardroom',
+    tagline: 'Give a clear update in two minutes',
+    x: 820,
+    y: 372,
+    roof: '#e86a5c',
+    roofDark: '#b04a44',
+    wall: '#efe4cf',
+    kind: 'house',
+    requires: [],
+  },
+  {
+    id: 'pg3',
+    number: '03',
+    title: 'The Press Room',
+    tagline: 'Handle a tough question without panicking',
+    x: 580,
+    y: 215,
+    roof: '#9b7bea',
+    roofDark: '#6f55b8',
+    wall: '#e6dccb',
+    kind: 'house',
+    requires: ['pg1', 'pg2'],
+  },
+  {
+    id: 'pm',
+    number: '★',
+    title: 'The Championship',
+    tagline: 'One final talk · everything you learned',
+    x: 1000,
+    y: 205,
+    roof: '#6f5bd6',
+    roofDark: '#4b3ca3',
+    wall: '#bdb6d4',
+    kind: 'manor',
+    requires: ['pg1', 'pg2', 'pg3'],
+  },
+]
+
+export const PS_ROUNDS: Record<string, GymRound> = {
+  pg1: {
+    ...PS_GYMS[0],
+    scene: '/scenes/onboarding.png',
+    modules: [
+      { id: '01', title: 'Opening strong', recall: 'Start with the point, not the preamble.' },
+      { id: '02', title: 'Structure', recall: 'Point · reason · example.' },
+      { id: '03', title: 'Voice & pace', recall: 'Slow down on the key line.' },
+    ],
+    goal: 'Open a short talk with a clear, confident first line.',
+    npc: { name: 'Meera', role: 'Audience · Conference host', initial: 'M', portrait: '/portraits/ravi.png' },
+    timerSeconds: 180,
+    turns: [
+      {
+        npc: { kn: 'Good evening! Tell us what your talk is about.', roman: 'Good evening! Tell us what your talk is about.', en: 'Good evening! Tell us what your talk is about.' },
+        chips: ['My talk is about one simple idea that saves teams hours every week.', 'I will show you how to cut a weekly report from an hour to ten minutes.'],
+      },
+      {
+        npc: { kn: 'Why should the audience care?', roman: 'Why should the audience care?', en: 'Why should the audience care?' },
+        chips: ['Because most teams lose a full day every month to the same repetitive task.', 'Because this one change frees up time for the work that actually matters.'],
+      },
+      {
+        npc: { kn: 'Great — give us the headline.', roman: 'Great — give us the headline.', en: 'Great — give us the headline.' },
+        chips: ['Automate the boring part, and spend the saved time on decisions.', 'One small habit, repeated weekly, compounds into real time saved.'],
+      },
+    ],
+    rubric: [
+      { label: 'Clarity', value: 88 },
+      { label: 'Confidence', value: 82 },
+      { label: 'Structure', value: 84 },
+      { label: 'Engagement', value: 80 },
+    ],
+    grade: 'A',
+    feedback:
+      'You led with the point instead of a long preamble — that is what makes an opening land. Next time, slow down on the headline so it sticks.',
+    xp: 150,
+    badge: 'Podium · Cleared',
+  },
+  pg2: {
+    ...PS_GYMS[1],
+    scene: '/scenes/darshini.png',
+    modules: [
+      { id: '02', title: 'Structure', recall: 'Point · reason · example.' },
+      { id: '03', title: 'Voice & pace', recall: 'Pause after the key number.' },
+      { id: '04', title: 'Project updates', recall: 'Status · risk · ask.' },
+    ],
+    goal: 'Give a two-minute project update that ends with a clear ask.',
+    npc: { name: 'Arjun', role: 'Manager · Boardroom', initial: 'A', portrait: '/portraits/suresh.png' },
+    timerSeconds: 150,
+    turns: [
+      {
+        npc: { kn: 'Where does the project stand?', roman: 'Where does the project stand?', en: 'Where does the project stand?' },
+        chips: ['We are on track for Friday; two of three milestones are done.', 'We are slightly behind on testing but the core build is complete.'],
+      },
+      {
+        npc: { kn: 'What is the main risk?', roman: 'What is the main risk?', en: 'What is the main risk?' },
+        chips: ['The main risk is the payment integration; it needs one more day of testing.', 'The risk is scope creep — two new requests arrived this week.'],
+      },
+      {
+        npc: { kn: 'What do you need from us?', roman: 'What do you need from us?', en: 'What do you need from us?' },
+        chips: ['I need one extra tester for Thursday to keep the Friday date.', 'I need a decision today on whether to include the new requests.'],
+      },
+    ],
+    rubric: [
+      { label: 'Clarity', value: 90 },
+      { label: 'Structure', value: 88 },
+      { label: 'Confidence', value: 84 },
+      { label: 'Ask', value: 86 },
+    ],
+    grade: 'A',
+    feedback:
+      'Status, risk, ask — you hit all three in order. That is exactly how a manager wants an update. Keep the ask to one sentence.',
+    xp: 150,
+    badge: 'Boardroom · Cleared',
+  },
+  pg3: {
+    ...PS_GYMS[2],
+    scene: '/scenes/auto-stand.png',
+    modules: [
+      { id: '03', title: 'Voice & pace', recall: 'Pause after the key number.' },
+      { id: '04', title: 'Project updates', recall: 'Status · risk · ask.' },
+      { id: '05', title: 'Handling questions', recall: 'Acknowledge, answer, check.' },
+    ],
+    goal: 'Handle a tough question calmly and keep your message intact.',
+    npc: { name: 'Kavya', role: 'Journalist · Press Room', initial: 'K', portrait: '/portraits/ravi.png' },
+    timerSeconds: 150,
+    turns: [
+      {
+        npc: { kn: 'Isn\'t this just a temporary fix?', roman: 'Isn\'t this just a temporary fix?', en: 'Isn\'t this just a temporary fix?' },
+        chips: ['That is a fair question. It is a first step, and we have a plan for the next phase.', 'I understand the concern. The fix is designed to last, and here is why.'],
+      },
+      {
+        npc: { kn: 'What if it fails?', roman: 'What if it fails?', en: 'What if it fails?' },
+        chips: ['We have a fallback ready, so the team is never blocked.', 'If it fails, we roll back within an hour and the impact stays small.'],
+      },
+      {
+        npc: { kn: 'Can you give me one number?', roman: 'Can you give me one number?', en: 'Can you give me one number?' },
+        chips: ['Yes — it saves about four hours per person every week.', 'Yes — adoption is already at sixty percent in the first month.'],
+      },
+    ],
+    rubric: [
+      { label: 'Composure', value: 86 },
+      { label: 'Clarity', value: 88 },
+      { label: 'Message discipline', value: 84 },
+      { label: 'Evidence', value: 82 },
+    ],
+    grade: 'A',
+    feedback:
+      'You acknowledged the question before answering — that buys you time and keeps the room calm. Lead with the number next time; it is your strongest evidence.',
+    xp: 170,
+    badge: 'Press Room · Cleared',
+  },
 }
 
 export const MAP_HINT = 'Move to look around  ·  Hover a gym to peek inside  ·  Click to enter'

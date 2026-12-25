@@ -1,6 +1,6 @@
-import { GYMS, GYM_ROUNDS, MAP_HINT, VILLAGE_MAP, type GymSpot } from '@/lib/academy-data'
+import { GYMS, GYM_ROUNDS, MAP_HINT, PS_GYMS, PS_ROUNDS, VILLAGE_MAP, type GymSpot } from '@/lib/academy-data'
 
-export type WorldId = 'kannada' | 'maths' | 'coding'
+export type WorldId = 'kannada' | 'maths' | 'coding' | 'public_speaking'
 
 export type ActivityKey = 'turning-point' | 'equations' | 'roots' | 'build' | 'loops' | 'bugs' | 'trace' | 'ship'
 
@@ -241,5 +241,16 @@ export const GYM_WORLDS: Record<WorldId, GymWorld> = {
     hint: 'Move to look around  ·  Hover a house to peek  ·  Click to start the activity',
     gyms: CODING_GYMS,
     rounds: CODING_ROUNDS,
+  },
+  public_speaking: {
+    id: 'public_speaking',
+    name: 'Speaker\'s Square',
+    tag: 'Practice houses',
+    backLabel: 'Academy',
+    seed: 551207,
+    gymHouseCount: 3,
+    hint: 'Move to look around  ·  Hover a house to peek  ·  Click to start the activity',
+    gyms: PS_GYMS,
+    rounds: PS_ROUNDS,
   },
 }

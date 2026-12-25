@@ -40,6 +40,7 @@ SUPPORTED_PLAYGROUND_TYPES: dict[str, str] = {
     "math_numerical": "lesson.solve / studio.maths",
     "coding_editor": "lesson.code / studio.coding",
     "language_conversation": "gym.kannada_round",
+    "public_speaking": "gym.public_speaking_round",
     "general": "text teaching (no special playground)",
 }
 
@@ -48,7 +49,7 @@ _DOMAIN_DEFAULT_PLAYGROUND: dict[str, str] = {
     "mathematics": "math_graphical",
     "coding": "coding_editor",
     "language": "language_conversation",
-    "public_speaking": "general",
+    "public_speaking": "public_speaking",
 }
 
 

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Check } from 'lucide-react'
-import { DEFAULT_PROFILE, GYM_ROUNDS, INITIAL_DONE_MODULES, MODULE_TEST_XP, type Profile, type TrackId } from '@/lib/academy-data'
+import { DEFAULT_PROFILE, GYM_ROUNDS, INITIAL_DONE_MODULES, MODULE_TEST_XP, PS_ROUNDS, type Profile, type TrackId } from '@/lib/academy-data'
 import { GYM_WORLDS, type WorldId } from '@/lib/gym-worlds'
 import { Onboarding } from '@/components/onboarding'
 import { Curriculum } from '@/components/curriculum'
@@ -32,7 +32,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [switchingTrack, setSwitchingTrack] = useState(false)
   const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE)
   const [doneModules, setDoneModules] = useState<string[]>(INITIAL_DONE_MODULES)
-  const [cleared, setCleared] = useState<Record<WorldId, string[]>>({ kannada: [], maths: [], coding: [] })
+  const [cleared, setCleared] = useState<Record<WorldId, string[]>>({ kannada: [], maths: [], coding: [], public_speaking: [] })
   const [mapWorld, setMapWorld] = useState<WorldId>('kannada')
   const [activeGymId, setActiveGymId] = useState<string | null>(null)
   const [xp, setXp] = useState(320)
@@ -54,7 +54,15 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   function finishOnboarding(next: Profile) {
     setProfile(next)
     setSwitchingTrack(false)
-    setScreen(next.track === 'kannada' ? 'curriculum' : next.track === 'maths' ? 'maths' : 'coding')
+    setScreen(
+      next.track === 'kannada'
+        ? 'curriculum'
+        : next.track === 'maths'
+          ? 'maths'
+          : next.track === 'coding'
+            ? 'coding'
+            : 'curriculum',
+    )
   }
 
   function openTrackPicker() {
@@ -86,6 +94,13 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
     else setScreen('curriculum')
   }
 
+  function openGymWorldForTrack() {
+    if (profile.track === 'maths') openMap('maths')
+    else if (profile.track === 'coding') openMap('coding')
+    else if (profile.track === 'public_speaking') openMap('public_speaking')
+    else openMap('kannada')
+  }
+
   function clearGym(world: WorldId, id: string) {
     const round = GYM_WORLDS[world].rounds[id]
     const already = cleared[world].includes(id)
@@ -101,8 +116,9 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   }
 
   const activeGym = activeGymId ? GYM_ROUNDS[activeGymId] : undefined
+  const activePsRound = activeGymId ? PS_ROUNDS[activeGymId] : undefined
   const activeRound = activeGymId ? GYM_WORLDS[mapWorld].rounds[activeGymId] : undefined
-  const clearedGyms = cleared.kannada
+  const clearedGyms = cleared[mapWorld]
 
   return (
     <>
@@ -123,7 +139,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           xp={xp}
           clearedGyms={clearedGyms}
           onStartLesson={() => setScreen('classroom')}
-          onOpenGymWorld={() => openMap('kannada')}
+          onOpenGymWorld={openGymWorldForTrack}
           onChangeTrack={openTrackPicker}
         />
       )}
@@ -216,6 +232,16 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
               setScreen('map')
             }}
             onCleared={(id) => clearGym('kannada', id)}
+          />
+        ) : mapWorld === 'public_speaking' && activePsRound ? (
+          <GymRoundView
+            gym={activePsRound}
+            profile={profile}
+            onExit={() => {
+              setActiveGymId(null)
+              setScreen('map')
+            }}
+            onCleared={(id) => clearGym('public_speaking', id)}
           />
         ) : mapWorld === 'maths' && activeRound ? (
           <MathsActivity

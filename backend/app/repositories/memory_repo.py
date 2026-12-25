@@ -442,6 +442,26 @@ async def get_history_item(session: AsyncSession, item_id: str) -> dict | None:
     return row.data if row else None
 
 
+async def list_recent_messages(
+    session: AsyncSession, user_id: str, session_id: str, limit: int = 10
+) -> list[m.ConversationMessage]:
+    """Return the most recent conversation messages for a session, oldest first."""
+    stmt = (
+        select(orm.LearningHistoryRow)
+        .where(
+            orm.LearningHistoryRow.user_id == user_id,
+            orm.LearningHistoryRow.session_id == session_id,
+            orm.LearningHistoryRow.kind == "conversation_message",
+        )
+        .order_by(orm.LearningHistoryRow.created_at.desc())
+        .limit(limit)
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    messages = [m.ConversationMessage.model_validate(r.data) for r in rows]
+    messages.reverse()
+    return messages
+
+
 async def save_doubt(session: AsyncSession, doubt: m.Doubt) -> m.Doubt:
     await ensure_user(session, doubt.user_id)
     row = orm.LearningHistoryRow(
