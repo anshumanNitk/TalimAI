@@ -1,0 +1,100 @@
+"""Integration-only input/output contracts for the three logical agents.
+
+These wrap the canonical memory models for agent calls. They are NOT part of
+the canonical learner memory schema.
+"""
+
+from typing import Any, Literal
+
+from pydantic import Field
+
+from app.schemas.memory import (
+    AppModel,
+    Assessment,
+    Curriculum,
+    GymDefinition,
+    LearningStage,
+    ScoreCard,
+    Situation,
+)
+from app.schemas.ui_actions import UIAction
+
+
+# ---------------------------------------------------------------------------
+# Learning Designer
+# ---------------------------------------------------------------------------
+
+
+class LearningDesignerInput(AppModel):
+    user_id: str
+    session_id: str | None = None
+    domain: Literal["language", "public_speaking", "mathematics", "coding"]
+    topic: str
+    goal: str
+    original_problem_description: str | None = None
+    preferred_language: str = "English"
+    experience_level: str | None = None
+    available_playground_types: list[str] = Field(default_factory=list)
+
+
+class LearningDesignerOutput(AppModel):
+    curriculum: Curriculum
+    assessments: list[Assessment] = Field(default_factory=list)
+    gyms: list[GymDefinition] = Field(default_factory=list)
+    situations: list[Situation] = Field(default_factory=list)
+    notes: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Teacher / Sage
+# ---------------------------------------------------------------------------
+
+
+class TeacherTurnInput(AppModel):
+    user_id: str
+    session_id: str
+    stage: LearningStage
+    learner_message: str
+    language: str = "English"
+
+    module_id: str | None = None
+    subtopic_id: str | None = None
+    learning_objective_id: str | None = None
+    gym_id: str | None = None
+    situation_id: str | None = None
+    assessment_id: str | None = None
+
+    # True while a formal assessment is active (restricts hints/tools).
+    assessment_active: bool = False
+
+
+class TeacherBoardBlock(AppModel):
+    kind: Literal["kicker", "title", "note", "rule", "eq", "code", "bullets", "facts"]
+    text: str | None = None
+    items: list[Any] = Field(default_factory=list)
+
+
+class TeacherResponse(AppModel):
+    text: str
+    board: list[TeacherBoardBlock] = Field(default_factory=list)
+    ui_action: UIAction | None = None
+    question: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# Evaluator
+# ---------------------------------------------------------------------------
+
+
+class EvaluatorInput(AppModel):
+    user_id: str
+    attempt_id: str
+    assessment_id: str
+    stage: Literal["baseline", "academy", "gym", "championship"]
+    deterministic_evidence: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EvaluatorOutput(AppModel):
+    scorecard: ScoreCard
+    notes: str = ""
