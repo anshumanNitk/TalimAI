@@ -11,13 +11,91 @@ Sarvam tool-calling, closing over the trusted user id and session.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories import memory_repo as repo
 from app.schemas import memory as m
+
+
+# ---------------------------------------------------------------------------
+# Tool argument schemas (no user_id — it is always the trusted learner)
+# ---------------------------------------------------------------------------
+
+
+class _NoArgs(BaseModel):
+    """No arguments."""
+
+
+class GetCurriculumArgs(BaseModel):
+    curriculum_id: str | None = Field(
+        default=None, description="Curriculum id; omit to get the latest."
+    )
+
+
+class GetCurrentStateArgs(BaseModel):
+    session_id: str = Field(description="Session id to load the snapshot for.")
+
+
+class SaveUserProfileArgs(BaseModel):
+    name: str
+    age: int | None = None
+    profession: str | None = None
+    description: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    avatar_id: str | None = None
+    learning_domain: Literal["language", "public_speaking", "mathematics", "coding"]
+    learning_topic: str
+    goals: list[str] = Field(default_factory=list)
+    motivation: str | None = None
+    experience_level: str | None = None
+    preferred_language: str = "English"
+    learning_preferences: list[str] = Field(default_factory=list)
+
+
+class SaveOriginalProblemArgs(BaseModel):
+    raw_description: str
+    domain: Literal["language", "public_speaking", "mathematics", "coding"]
+    topic: str
+    context: str | None = None
+    desired_outcome: str
+    constraints: list[str] = Field(default_factory=list)
+    relevant_skills: list[str] = Field(default_factory=list)
+
+
+class SaveCurriculumArgs(BaseModel):
+    curriculum: m.Curriculum
+
+
+class UpdateSessionStateArgs(BaseModel):
+    session_id: str
+    current_stage: m.LearningStage = "onboarding"
+    curriculum_id: str | None = None
+    current_module_id: str | None = None
+    current_subtopic_id: str | None = None
+    current_assessment_id: str | None = None
+    current_assessment_item_id: str | None = None
+    current_attempt_id: str | None = None
+    current_gym_id: str | None = None
+    current_situation_id: str | None = None
+    current_question_hints_used: int = 0
+    current_question_retries: int = 0
+
+
+class SaveConversationMessageArgs(BaseModel):
+    id: str | None = None
+    session_id: str
+    role: Literal["user", "teacher", "system"]
+    content: str
+    learning_stage: m.LearningStage
+    module_id: str | None = None
+    subtopic_id: str | None = None
+    gym_id: str | None = None
+    situation_id: str | None = None
+    audio_ref: str | None = None
 
 
 class MemoryTools:
@@ -123,59 +201,100 @@ def build_langchain_tools(
 ) -> list[StructuredTool]:
     """Wrap the memory tools as LangChain tools bound to a trusted learner.
 
-    The LLM never supplies ``user_id``; it is closed over here.
+    The LLM never supplies ``user_id``; it is closed over here. Each tool has a
+    typed ``args_schema`` so the model produces correct field names.
     """
     tools = MemoryTools(session, user_id)
 
+    async def _get_user_profile() -> dict[str, Any]:
+        return await tools.get_user_profile()
+
+    async def _get_original_problem() -> dict[str, Any]:
+        return await tools.get_original_problem()
+
+    async def _get_curriculum(curriculum_id: str | None = None) -> dict[str, Any]:
+        return await tools.get_curriculum(curriculum_id)
+
+    async def _get_current_state(session_id: str) -> dict[str, Any]:
+        return await tools.get_current_state(session_id)
+
+    async def _get_mastery_progress() -> dict[str, Any]:
+        return await tools.get_mastery_progress()
+
+    async def _save_user_profile(**kwargs: Any) -> dict[str, Any]:
+        return await tools.save_user_profile(kwargs)
+
+    async def _save_original_problem(**kwargs: Any) -> dict[str, Any]:
+        return await tools.save_original_problem(kwargs)
+
+    async def _save_curriculum(curriculum: m.Curriculum) -> dict[str, Any]:
+        return await tools.save_curriculum(curriculum.model_dump(mode="json"))
+
+    async def _update_session_state(**kwargs: Any) -> dict[str, Any]:
+        return await tools.update_session_state(kwargs)
+
+    async def _save_conversation_message(**kwargs: Any) -> dict[str, Any]:
+        return await tools.save_conversation_message(kwargs)
+
     return [
         StructuredTool.from_function(
-            coroutine=tools.get_user_profile,
+            coroutine=_get_user_profile,
             name="get_user_profile",
             description="Get the learner's profile (name, domain, topic, goals, preferences).",
+            args_schema=_NoArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.get_original_problem,
+            coroutine=_get_original_problem,
             name="get_original_problem",
             description="Get the learner's original real-world problem from onboarding.",
+            args_schema=_NoArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.get_curriculum,
+            coroutine=_get_curriculum,
             name="get_curriculum",
             description="Get a curriculum by id, or the learner's latest curriculum.",
+            args_schema=GetCurriculumArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.get_current_state,
+            coroutine=_get_current_state,
             name="get_current_state",
             description="Get the current session snapshot (stage, module, gym, playground).",
+            args_schema=GetCurrentStateArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.get_mastery_progress,
+            coroutine=_get_mastery_progress,
             name="get_mastery_progress",
             description="Get the learner's mastery progress across learning objectives.",
+            args_schema=_NoArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.save_user_profile,
+            coroutine=_save_user_profile,
             name="save_user_profile",
             description="Create or update the learner's profile.",
+            args_schema=SaveUserProfileArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.save_original_problem,
+            coroutine=_save_original_problem,
             name="save_original_problem",
             description="Create or update the learner's original problem.",
+            args_schema=SaveOriginalProblemArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.save_curriculum,
+            coroutine=_save_curriculum,
             name="save_curriculum",
             description="Create or update a curriculum for the learner.",
+            args_schema=SaveCurriculumArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.update_session_state,
+            coroutine=_update_session_state,
             name="update_session_state",
             description="Create or update the current session snapshot.",
+            args_schema=UpdateSessionStateArgs,
         ),
         StructuredTool.from_function(
-            coroutine=tools.save_conversation_message,
+            coroutine=_save_conversation_message,
             name="save_conversation_message",
             description="Append a conversation message (idempotent by id).",
+            args_schema=SaveConversationMessageArgs,
         ),
     ]
