@@ -11,6 +11,8 @@ from pydantic import Field
 from app.schemas.memory import (
     AppModel,
     Assessment,
+    BadgeDefinition,
+    ChampionshipMemory,
     Curriculum,
     GymDefinition,
     LearningStage,
@@ -31,6 +33,7 @@ class LearningDesignerInput(AppModel):
     domain: Literal["language", "public_speaking", "mathematics", "coding"]
     topic: str
     goal: str
+    original_problem_id: str | None = None
     original_problem_description: str | None = None
     preferred_language: str = "English"
     experience_level: str | None = None
@@ -42,6 +45,8 @@ class LearningDesignerOutput(AppModel):
     assessments: list[Assessment] = Field(default_factory=list)
     gyms: list[GymDefinition] = Field(default_factory=list)
     situations: list[Situation] = Field(default_factory=list)
+    badge_definitions: list[BadgeDefinition] = Field(default_factory=list)
+    championship: ChampionshipMemory | None = None
     notes: str = ""
 
 
