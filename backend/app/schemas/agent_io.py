@@ -99,6 +99,27 @@ class TeacherDraft(AppModel):
     question: str | None = None
 
 
+class LessonBlockDraft(AppModel):
+    """A board block in a generated lesson."""
+
+    kind: Literal["kicker", "title", "note", "rule", "bullets"]
+    text: str | None = None
+    items: list[str] = Field(default_factory=list)
+
+
+class LessonSegmentDraft(AppModel):
+    sage: str
+    blocks: list[LessonBlockDraft] = Field(default_factory=list)
+
+
+class LessonDraft(AppModel):
+    """A generated live lesson (segments of Sage speech + board blocks)."""
+
+    title: str
+    module_tag: str = ""
+    segments: list[LessonSegmentDraft] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Evaluator
 # ---------------------------------------------------------------------------

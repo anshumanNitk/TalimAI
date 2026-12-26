@@ -109,6 +109,19 @@ export const api = {
       userId,
     ),
 
+  generateLesson: (
+    payload: { module_id?: string | null; module_name?: string | null; language?: string },
+    userId?: string,
+  ) =>
+    request<{
+      title: string
+      module_tag: string
+      segments: {
+        sage: string
+        blocks: { kind: string; text?: string | null; items?: string[] }[]
+      }[]
+    }>('/api/lesson', { method: 'POST', body: JSON.stringify(payload) }, userId),
+
   createAttempt: (
     payload: { assessment_id: string; stage?: string; gym_id?: string | null; situation_id?: string | null },
     userId?: string,

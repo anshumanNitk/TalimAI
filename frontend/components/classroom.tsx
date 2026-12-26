@@ -15,7 +15,7 @@ import { ModuleTest } from '@/components/module-test'
 import { LanguageSelect } from '@/components/language-select'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { startRecording, type Recorder } from '@/lib/voice'
+import { playAudio, startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const TYPE_TICK_MS = 22
@@ -234,7 +234,8 @@ interface ClassroomProps {
 }
 
 export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
-  const lesson = ORDERING_FOOD_LESSON
+  const [lesson, setLesson] = useState<LessonSegment[]>(ORDERING_FOOD_LESSON)
+  const [lessonTitle, setLessonTitle] = useState('Ordering food politely')
   const [phase, setPhase] = useState<'lesson' | 'test'>('lesson')
   const [pos, setPos] = useState({ seg: 0, chars: 0 })
   const [manualPaused, setManualPaused] = useState(false)
@@ -246,6 +247,8 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
   const recorderRef = useRef<Recorder | null>(null)
   const sampleIndex = useRef(0)
   const sessionIdRef = useRef(`classroom-${Math.random().toString(36).slice(2, 10)}`)
+  const stopAudioRef = useRef<(() => void) | null>(null)
+  const spokenSegRef = useRef<number>(-1)
 
   const segment = lesson[pos.seg]
   const total = segmentCost(segment)
@@ -254,6 +257,63 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
   const isLast = pos.seg === lesson.length - 1
   const paused = manualPaused || askPaused
   const speaking = phase === 'lesson' && !paused && !typedDone
+
+  // Load a generated lesson for the learner's current module (best-effort).
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await api.generateLesson({ language: getStoredLanguage() })
+        if (cancelled || !res.segments?.length) return
+        const mapped: LessonSegment[] = res.segments.map((s, i) => ({
+          id: `gen-${i}`,
+          sage: s.sage,
+          holdMs: 2200,
+          blocks: s.blocks.map((b) => {
+            if (b.kind === 'bullets') {
+              return { kind: 'bullets', items: b.items ?? [] } as BoardBlock
+            }
+            return { kind: b.kind, text: b.text ?? '' } as BoardBlock
+          }),
+        }))
+        setLesson(mapped)
+        setLessonTitle(res.title || 'Live lesson')
+        setPos({ seg: 0, chars: 0 })
+      } catch {
+        /* backend offline — keep the local demo lesson */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  // Speak Sage's line for the current segment via Bulbul TTS.
+  useEffect(() => {
+    if (phase !== 'lesson' || paused) return
+    if (spokenSegRef.current === pos.seg) return
+    spokenSegRef.current = pos.seg
+    let cancelled = false
+    void (async () => {
+      try {
+        const res = await api.speak(segment.sage, getStoredLanguage())
+        if (cancelled || !res.audio_ref) return
+        stopAudioRef.current = playAudio(api.audioUrl(res.audio_ref))
+      } catch {
+        /* TTS unavailable — text still shows */
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [phase, paused, pos.seg, segment.sage])
+
+  // Stop audio on unmount.
+  useEffect(() => {
+    return () => {
+      stopAudioRef.current?.()
+    }
+  }, [])
 
   // type the current segment
   useEffect(() => {
@@ -297,7 +357,11 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     setAskPaused(true)
     setListening(false)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
+    // Pause the lecture and stop Sage's current audio while answering the doubt.
+    stopAudioRef.current?.()
+    stopAudioRef.current = null
 
+    let answer: string | null = null
     // Ask the real Teacher agent first; fall back to the local reply if offline.
     try {
       const res = await api.teacherTurn({
@@ -306,23 +370,37 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
         language: getStoredLanguage(),
         stage: 'academy',
       })
-      if (res.text) {
-        setAskReply(res.text)
-        return
-      }
+      if (res.text) answer = res.text
     } catch {
       /* backend offline — use the local reply below */
     }
-    const match = SAGE_ASK_REPLIES.find((r) => r.match.test(query))
-    setAskReply(
-      match?.text ?? "Good question. In this lesson the rule is simple: thing first, ಕೊಡಿ last. Try 'ondu chahā kodi' next.",
-    )
+    if (!answer) {
+      const match = SAGE_ASK_REPLIES.find((r) => r.match.test(query))
+      answer =
+        match?.text ??
+        "Good question. In this lesson the rule is simple: thing first, ಕೊಡಿ last. Try 'ondu chahā kodi' next."
+    }
+    setAskReply(answer)
+
+    // Speak the answer aloud (real-time voice explanation).
+    try {
+      const spoken = await api.speak(answer, getStoredLanguage())
+      if (spoken.audio_ref) {
+        stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
+      }
+    } catch {
+      /* TTS unavailable — text answer still shows */
+    }
   }
 
   function resumeLesson() {
+    stopAudioRef.current?.()
+    stopAudioRef.current = null
     setAskReply(null)
     setAskPaused(false)
     setManualPaused(false)
+    // Re-speak the current segment when the lecture resumes.
+    spokenSegRef.current = -1
   }
 
   async function toggleVoice() {
@@ -384,7 +462,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
             Live
           </span>
           <span className="truncate font-display text-[10px] tracking-[0.08em] text-foreground uppercase">
-            Module 04 <span className="text-muted">· Ordering food politely</span>
+            Module 04 <span className="text-muted">· {lessonTitle}</span>
           </span>
         </div>
 

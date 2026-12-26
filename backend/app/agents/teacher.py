@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories import memory_repo as repo
 from app.schemas import memory as m
 from app.schemas.agent_io import (
+    LessonDraft,
     TeacherBoardBlock,
     TeacherDraft,
     TeacherResponse,
@@ -244,6 +245,55 @@ class Teacher:
             ui_action=ui_action,
             question=draft.question,
             metadata={"stage": inp.stage, "domain": domain},
+        )
+
+    # -- lesson generation ------------------------------------------------
+
+    async def generate_lesson(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: str,
+        module_id: str | None = None,
+        module_name: str | None = None,
+        language: str = "English",
+    ) -> LessonDraft:
+        """Generate a live lesson (segments of Sage speech + board blocks).
+
+        Uses the learner's profile, curriculum and original problem so the
+        lesson is not hardcoded.
+        """
+        persona = await repo.get_user_profile(session, user_id)
+        curriculum = await repo.get_latest_curriculum_for_user(session, user_id)
+        original_problem = await repo.get_original_problem(session, user_id)
+
+        domain = persona.learning_domain if persona else "general"
+        topic = persona.learning_topic if persona else ""
+        goal = curriculum.goal if curriculum else (persona.goals[0] if persona and persona.goals else "")
+
+        system = (
+            "You are Sage, the learner's teacher in Talim. Create a short live lesson "
+            "as JSON matching the schema.\n"
+            "Rules:\n"
+            "- 4 to 6 segments. Each segment has one 'sage' line (what Sage says aloud) "
+            "and 1 to 3 board blocks.\n"
+            "- Board block kinds: kicker (small label), title, note, rule, bullets (items).\n"
+            "- Teach one concept step by step, with a concrete example and a short check question.\n"
+            "- Use the learner's preferred language for explanations; include the target "
+            "language examples where relevant.\n"
+            "- Do not invent facts about the learner. Keep it focused and practical.\n"
+            f"- Learner: name={persona.name if persona else 'learner'}; domain={domain}; "
+            f"topic={topic}; goal={goal}; preferred_language={language}.\n"
+            f"- Module: {module_name or module_id or 'current module'}.\n"
+            f"- Original problem: {original_problem.raw_description if original_problem else 'not provided'}."
+        )
+        return self._sarvam.invoke_structured(
+            [
+                ("system", system),
+                ("human", f"Create the lesson for module: {module_name or module_id or topic}."),
+            ],
+            LessonDraft,
+            max_tokens=4096,
         )
 
     # -- full turn --------------------------------------------------------

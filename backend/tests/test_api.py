@@ -111,3 +111,32 @@ async def test_attempt_ownership_enforced(client: AsyncClient):
         f"/api/attempts/{attempt_id}/scorecard", headers={"X-User-Id": "intruder"}
     )
     assert r2.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_lesson_endpoint_returns_segments(client: AsyncClient, monkeypatch):
+    """The lesson endpoint returns generated segments (stubbed model)."""
+    from app.agents.teacher import Teacher
+    from app.schemas.agent_io import LessonBlockDraft, LessonDraft, LessonSegmentDraft
+
+    async def fake_generate(self, session, *, user_id, module_id=None, module_name=None, language="English"):
+        return LessonDraft(
+            title="Test lesson",
+            module_tag="test",
+            segments=[
+                LessonSegmentDraft(
+                    sage="Hello learner.",
+                    blocks=[LessonBlockDraft(kind="title", text="Test lesson")],
+                )
+            ],
+        )
+
+    monkeypatch.setattr(Teacher, "generate_lesson", fake_generate)
+    r = await client.post(
+        "/api/lesson", json={"language": "English"}, headers={"X-User-Id": "u1"}
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["title"] == "Test lesson"
+    assert len(body["segments"]) == 1
+    assert body["segments"][0]["sage"] == "Hello learner."

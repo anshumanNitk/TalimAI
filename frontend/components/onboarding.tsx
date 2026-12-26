@@ -13,6 +13,8 @@ import {
 import { Equalizer, Logo } from '@/components/kit'
 import { useTypewriter } from '@/lib/use-typewriter'
 import { api } from '@/lib/api'
+import { getStoredLanguage } from '@/lib/language'
+import { playAudio, startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 type Beat = 'name' | 'avatar' | 'track' | 'level' | 'goal' | 'build'
@@ -95,6 +97,75 @@ export function Onboarding({
   const [originalProblem, setOriginalProblem] = useState('')
   const onDoneRef = useRef(onDone)
   onDoneRef.current = onDone
+
+  // Voice conversation with Sage (mic on by default; typing still available).
+  const [micOn, setMicOn] = useState(true)
+  const [listening, setListening] = useState(false)
+  const [chatText, setChatText] = useState('')
+  const [chatReply, setChatReply] = useState<string | null>(null)
+  const [chatBusy, setChatBusy] = useState(false)
+  const recorderRef = useRef<Recorder | null>(null)
+  const stopAudioRef = useRef<(() => void) | null>(null)
+  const sessionIdRef = useRef(`onboarding-${Math.random().toString(36).slice(2, 10)}`)
+
+  useEffect(() => {
+    return () => {
+      stopAudioRef.current?.()
+      recorderRef.current?.cancel()
+    }
+  }, [])
+
+  async function sendChat(raw: string) {
+    const text = raw.trim()
+    if (!text || chatBusy) return
+    setChatText('')
+    setChatBusy(true)
+    stopAudioRef.current?.()
+    stopAudioRef.current = null
+    try {
+      const res = await api.teacherTurn({
+        session_id: sessionIdRef.current,
+        message: text,
+        language: getStoredLanguage(),
+        stage: 'onboarding',
+      })
+      const reply = res.text || 'Tell me a little more about what you want to learn.'
+      setChatReply(reply)
+      try {
+        const spoken = await api.speak(reply, getStoredLanguage())
+        if (spoken.audio_ref) stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
+      } catch {
+        /* TTS unavailable — text reply still shows */
+      }
+    } catch {
+      setChatReply('I could not reach the teacher just now — try again in a moment.')
+    } finally {
+      setChatBusy(false)
+    }
+  }
+
+  async function toggleMic() {
+    if (listening) {
+      setListening(false)
+      const rec = recorderRef.current
+      recorderRef.current = null
+      if (!rec) return
+      try {
+        const blob = await rec.stop()
+        const result = await api.transcribe(blob, getStoredLanguage())
+        if (result.transcript) await sendChat(result.transcript)
+      } catch {
+        /* transcription failed — typing still works */
+      }
+      return
+    }
+    try {
+      recorderRef.current = await startRecording()
+      setListening(true)
+    } catch {
+      setMicOn(false)
+    }
+  }
 
   const meta = TRACK_META[track]
   const beat = BEATS[step]
@@ -245,6 +316,64 @@ export function Onboarding({
                   {!done && <span className="ml-0.5 inline-block h-[1.05em] w-[0.55em] translate-y-[0.16em] animate-blink bg-primary" />}
                 </p>
               </div>
+
+              {!building && (
+                <div className="mt-3 border-t-2 border-dashed border-border pt-3">
+                  {chatReply && (
+                    <p className="mb-2 border-2 border-primary bg-background/80 px-3 py-2 text-[13px] leading-relaxed text-chalk">
+                      <span className="font-display text-[9px] tracking-[0.14em] text-primary uppercase">Sage · </span>
+                      {chatReply}
+                    </p>
+                  )}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      void sendChat(chatText)
+                    }}
+                    className="flex items-center gap-1.5 border-2 border-border-strong bg-background/80 p-1.5"
+                  >
+                    <label htmlFor="onboarding-chat" className="sr-only">
+                      Talk to Sage
+                    </label>
+                    <input
+                      id="onboarding-chat"
+                      value={chatText}
+                      onChange={(e) => setChatText(e.target.value)}
+                      placeholder={listening ? 'Listening… speak now' : 'Or type your answer…'}
+                      className="h-9 min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground placeholder:text-muted focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void toggleMic()}
+                      aria-label={listening ? 'Stop voice input' : 'Talk to Sage'}
+                      aria-pressed={listening}
+                      className={cn(
+                        'flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 transition-colors',
+                        listening
+                          ? 'border-accent bg-accent text-accent-foreground'
+                          : 'border-border-strong bg-surface text-foreground hover:border-accent hover:text-accent',
+                      )}
+                    >
+                      {listening ? (
+                        <Equalizer active bars={4} barClassName="bg-accent-foreground" className="h-3.5" />
+                      ) : (
+                        <span className="font-display text-[9px] tracking-[0.1em] uppercase">Mic</span>
+                      )}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!chatText.trim() || chatBusy}
+                      aria-label="Send to Sage"
+                      className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground transition-transform active:translate-x-[2px] active:translate-y-[2px] disabled:pointer-events-none disabled:opacity-40"
+                    >
+                      <ArrowRight className="size-4" aria-hidden="true" />
+                    </button>
+                  </form>
+                  <p className="mt-1.5 font-display text-[8px] tracking-[0.14em] text-muted/80 uppercase">
+                    {micOn ? 'Mic ready · tap to talk, or type' : 'Type your answer'}
+                  </p>
+                </div>
+              )}
 
               {done && (
                 <div className="animate-rise mt-4">

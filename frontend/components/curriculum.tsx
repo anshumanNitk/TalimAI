@@ -18,6 +18,9 @@ interface CurriculumProps {
   onStartLesson: () => void
   onOpenGymWorld: () => void
   onChangeTrack: () => void
+  onGeneratePlan?: () => void
+  planBusy?: boolean
+  backendModules?: { id: string; name: string; description: string; order: number }[]
 }
 
 export function Curriculum({
@@ -28,6 +31,9 @@ export function Curriculum({
   onStartLesson,
   onOpenGymWorld,
   onChangeTrack,
+  onGeneratePlan,
+  planBusy = false,
+  backendModules = [],
 }: CurriculumProps) {
   const active = MODULES.find((m) => !doneModules.includes(m.id))
   const lessonReady = active?.id === ACTIVE_MODULE_ID
@@ -40,6 +46,18 @@ export function Curriculum({
           <Logo />
           <Tag className="hidden md:inline-flex">Kannada · Real life</Tag>
           <div className="flex items-center gap-2.5">
+            {onGeneratePlan && (
+              <PixelButton
+                variant="ghost"
+                size="sm"
+                onClick={onGeneratePlan}
+                disabled={planBusy}
+                aria-label="Generate learning plan"
+              >
+                <Zap className="size-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">{planBusy ? 'Planning…' : 'Generate plan'}</span>
+              </PixelButton>
+            )}
             <PixelButton variant="ghost" size="sm" onClick={onChangeTrack} aria-label="Change track">
               <ArrowLeftRight className="size-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">Tracks</span>
@@ -71,12 +89,22 @@ export function Curriculum({
             <div className="mt-7 flex items-center justify-between">
               <SectionLabel>Curriculum</SectionLabel>
               <span className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
-                {doneModules.length} of {MODULES.length} cleared
+                {doneModules.length} of {backendModules.length || MODULES.length} cleared
               </span>
             </div>
 
             <ol className="mt-3">
-              {MODULES.map((m, i) => {
+              {(backendModules.length
+                ? backendModules.map((m, i) => ({
+                    id: m.id,
+                    number: String(i + 1).padStart(2, '0'),
+                    title: m.name,
+                    summary: m.description,
+                    lessons: 1,
+                    minutes: 5,
+                  }))
+                : MODULES
+              ).map((m, i, list) => {
                 const done = doneModules.includes(m.id)
                 const current = !done && active?.id === m.id
                 return (
@@ -135,7 +163,7 @@ export function Curriculum({
                         )}
                       </div>
                     </div>
-                    {i < MODULES.length - 1 && (
+                    {i < list.length - 1 && (
                       <span aria-hidden="true" className="ml-[39px] block h-4 w-0.5 bg-border-strong/60" />
                     )}
                   </li>

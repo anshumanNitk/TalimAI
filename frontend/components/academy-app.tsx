@@ -15,6 +15,7 @@ import { MathsStudio } from '@/components/maths-studio'
 import { CodingStudio } from '@/components/coding-studio'
 import { SubjectClassroom } from '@/components/subject-classroom'
 import { CODING_LESSON, MATHS_LESSON } from '@/lib/subject-lessons'
+import { api } from '@/lib/api'
 
 type Screen =
   | 'onboarding'
@@ -37,6 +38,10 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [activeGymId, setActiveGymId] = useState<string | null>(null)
   const [xp, setXp] = useState(320)
   const [notice, setNotice] = useState<string | null>(null)
+  const [planBusy, setPlanBusy] = useState(false)
+  const [backendModules, setBackendModules] = useState<
+    { id: string; name: string; description: string; order: number }[]
+  >([])
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -68,6 +73,61 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   function openTrackPicker() {
     setSwitchingTrack(true)
     setScreen('onboarding')
+  }
+
+  async function loadBackendCurriculum() {
+    try {
+      const res = await api.getPlan()
+      const curriculum = res.curriculum as
+        | { modules?: { id: string; name: string; description: string; order: number }[] }
+        | null
+      if (curriculum?.modules?.length) {
+        setBackendModules(
+          [...curriculum.modules].sort((a, b) => a.order - b.order),
+        )
+      }
+    } catch {
+      /* backend offline — keep local demo modules */
+    }
+  }
+
+  useEffect(() => {
+    void loadBackendCurriculum()
+  }, [])
+
+  async function generatePlan() {
+    if (planBusy) return
+    setPlanBusy(true)
+    try {
+      const domain =
+        profile.track === 'maths'
+          ? 'mathematics'
+          : profile.track === 'coding'
+            ? 'coding'
+            : profile.track === 'public_speaking'
+              ? 'public_speaking'
+              : 'language'
+      const topic =
+        profile.track === 'kannada'
+          ? 'kannada'
+          : profile.track === 'maths'
+            ? 'mathematics'
+            : profile.track
+      const res = await api.createPlan({
+        domain,
+        topic,
+        goal: profile.goal,
+        original_problem_description: profile.goal,
+      })
+      const modules = typeof res.modules === 'number' ? res.modules : 0
+      const gyms = typeof res.gyms === 'number' ? res.gyms : 0
+      flashNotice(`Learning plan ready · ${modules} modules · ${gyms} gyms`)
+      await loadBackendCurriculum()
+    } catch {
+      flashNotice('Could not generate plan — is the backend running?')
+    } finally {
+      setPlanBusy(false)
+    }
   }
 
   function earnXp(amount: number, note: string) {
@@ -141,6 +201,9 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           onStartLesson={() => setScreen('classroom')}
           onOpenGymWorld={openGymWorldForTrack}
           onChangeTrack={openTrackPicker}
+          onGeneratePlan={generatePlan}
+          planBusy={planBusy}
+          backendModules={backendModules}
         />
       )}
 

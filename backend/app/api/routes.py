@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_id
+from app.agents.teacher import Teacher
 from app.db.session import SessionLocal, get_db
 from app.graph.workflow import run_event
 from app.repositories import memory_repo as repo
@@ -219,6 +220,48 @@ async def teacher_turn(
     if result.get("kind") == "error":
         raise HTTPException(status_code=502, detail=result.get("error"))
     return result
+
+
+# ---------------------------------------------------------------------------
+# Lesson generation
+# ---------------------------------------------------------------------------
+
+
+class LessonBody(BaseModel):
+    module_id: str | None = None
+    module_name: str | None = None
+    language: str = "English"
+
+
+@router.post("/lesson")
+async def generate_lesson(
+    body: LessonBody,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Generate a live lesson for the learner's current module."""
+    teacher = Teacher()
+    try:
+        draft = await teacher.generate_lesson(
+            db,
+            user_id=user_id,
+            module_id=body.module_id,
+            module_name=body.module_name,
+            language=body.language,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Lesson generation failed: {exc}") from exc
+    return {
+        "title": draft.title,
+        "module_tag": draft.module_tag,
+        "segments": [
+            {
+                "sage": seg.sage,
+                "blocks": [b.model_dump(mode="json") for b in seg.blocks],
+            }
+            for seg in draft.segments
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------
