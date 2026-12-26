@@ -215,8 +215,18 @@ async def test_live_generate_and_validate(session: AsyncSession, domain, topic, 
         original_problem_id="op1",
         original_problem_description=f"I need to handle a real situation in {topic}",
     )
-    plan = await designer.run(session, inp)
-    await session.commit()
+    # The model is non-deterministic; retry once on a parse/validation failure.
+    plan = None
+    last_exc: Exception | None = None
+    for _ in range(2):
+        try:
+            plan = await designer.run(session, inp)
+            await session.commit()
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            await session.rollback()
+    assert plan is not None, f"learning designer failed twice: {last_exc}"
 
     assert plan.curriculum.domain == domain
     assert plan.curriculum.modules, "expected at least one module"

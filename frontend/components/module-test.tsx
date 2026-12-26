@@ -9,6 +9,7 @@ import {
   type TestQuestion,
 } from '@/lib/academy-data'
 import { Panel, PixelButton, SectionLabel, Tag } from '@/components/kit'
+import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 const WAVE_BARS = [6, 14, 9, 18, 11, 22, 8, 16, 12, 20, 7, 13, 17, 9, 15, 10, 19, 8, 14, 11]
@@ -58,13 +59,18 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
   const [submitted, setSubmitted] = useState(false)
   const [playingAudio, setPlayingAudio] = useState<string | null>(null)
   const [heard, setHeard] = useState<Record<string, boolean>>({})
+  const [backendScore, setBackendScore] = useState<{
+    percentage: number
+    verdict: string
+    remarks?: string
+  } | null>(null)
   const audioTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // The timer is armed by the system the moment the test mounts — the learner cannot start or stop it.
   useEffect(() => {
     if (submitted) return
     if (secondsLeft <= 0) {
-      setSubmitted(true)
+      finishTest()
       return
     }
     const id = setTimeout(() => setSecondsLeft((s) => s - 1), 1000)
@@ -93,6 +99,40 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
     setSubmitted(false)
     setPlayingAudio(null)
     setHeard({})
+  }
+
+  /** Best-effort: submit the academy test to the backend for evaluation. */
+  function submitToBackend() {
+    void (async () => {
+      try {
+        const attempt = await api.createAttempt({ assessment_id: 'academy-module-04', stage: 'academy' })
+        await api.submitAttempt(attempt.attempt_id, {
+          answers: questions.map((q) => ({
+            assessment_item_id: q.id,
+            response_type: q.kind === 'choice' ? 'multiple_choice' : 'text',
+            text_response: answers[q.id] ?? '',
+          })),
+        })
+        const sc = await api.getScorecard(attempt.attempt_id)
+        const card = sc.scorecard as
+          | { percentage?: number; verdict?: string; remarks?: string }
+          | null
+        if (card && typeof card.percentage === 'number') {
+          setBackendScore({
+            percentage: card.percentage,
+            verdict: card.verdict ?? 'partial',
+            remarks: card.remarks,
+          })
+        }
+      } catch {
+        /* backend may be offline; the local result still shows */
+      }
+    })()
+  }
+
+  function finishTest() {
+    setSubmitted(true)
+    submitToBackend()
   }
 
   function playAudio(q: Extract<TestQuestion, { kind: 'choice' }>) {
@@ -157,6 +197,20 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
                   ? 'Ordering food is locked in. Sage added the module to your path.'
                   : 'You need 2 of 3 to clear the module. Review the board and try once more.'}
               </p>
+              {backendScore && (
+                <div className="mt-4 border-2 border-dashed border-border bg-background p-3 text-left">
+                  <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                    Sage&apos;s evaluation
+                  </p>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-foreground">
+                    Score {Math.round(backendScore.percentage)}% ·{' '}
+                    <span className="text-accent uppercase">{backendScore.verdict}</span>
+                  </p>
+                  {backendScore.remarks && (
+                    <p className="mt-1 text-[12px] leading-relaxed text-muted">{backendScore.remarks}</p>
+                  )}
+                </div>
+              )}
             </div>
 
             <ul className="mt-6 flex flex-col gap-2">
@@ -346,7 +400,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
             <div className="mt-7 flex items-center justify-between gap-3">
               <span className="hidden text-xs text-muted sm:inline">The timer submits the test when it hits 00:00.</span>
               {isLastQuestion ? (
-                <PixelButton size="lg" disabled={!answered} onClick={() => setSubmitted(true)}>
+                <PixelButton size="lg" disabled={!answered} onClick={finishTest}>
                   Submit test
                   <Check className="size-3.5" aria-hidden="true" />
                 </PixelButton>

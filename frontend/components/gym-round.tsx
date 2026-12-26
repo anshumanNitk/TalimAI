@@ -4,7 +4,11 @@ import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, BookOpen, Check, Clock, Mic, RotateCcw, SendHorizontal, Trophy, X } from 'lucide-react'
 import type { GymRound, Profile } from '@/lib/academy-data'
 import { Equalizer, Panel, PixelButton, SageFace, SectionLabel, Tag } from '@/components/kit'
+import { LanguageSelect } from '@/components/language-select'
 import { useTypewriter } from '@/lib/use-typewriter'
+import { api } from '@/lib/api'
+import { getStoredLanguage } from '@/lib/language'
+import { startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 function formatTime(totalSeconds: number) {
@@ -40,13 +44,27 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
   const [showScorecard, setShowScorecard] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
   const [session, setSession] = useState(0)
+  // When the Teacher agent replies, its text overrides the scripted NPC line.
+  const [npcOverride, setNpcOverride] = useState<string | null>(null)
+  // Backend scorecard + progression result after the round is submitted.
+  const [backendScore, setBackendScore] = useState<{
+    percentage: number
+    verdict: string
+    remarks?: string
+    badgeAwarded?: boolean
+    gymCleared?: boolean
+  } | null>(null)
 
   const replyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const recorderRef = useRef<Recorder | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const sessionIdRef = useRef(`gym-${Math.random().toString(36).slice(2, 10)}`)
+  const answersRef = useRef<{ turn: number; text: string }[]>([])
 
   const turn = gym.turns[turnIndex]
-  const typed = useTypewriter(turn.npc.kn, 42, session)
+  const npcLine = npcOverride ?? turn.npc.kn
+  const typed = useTypewriter(npcLine, 42, session)
   const total = Math.round(gym.rubric.reduce((sum, r) => sum + r.value, 0) / gym.rubric.length)
   const passed = total >= 60
   const timeLow = secondsLeft <= 30 && !finished
@@ -80,9 +98,51 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
     setMode('choose')
     setFinished(true)
     setShowScorecard(true)
+    submitGymAttempt()
   }
 
-  function send(raw: string) {
+  /** Best-effort: persist the gym attempt + scorecard and apply progression. */
+  function submitGymAttempt() {
+    void (async () => {
+      try {
+        const attempt = await api.createAttempt({
+          assessment_id: `gym-${gym.id}`,
+          stage: 'gym',
+          gym_id: gym.id,
+          situation_id: gym.id,
+        })
+        const result = await api.submitAttempt(attempt.attempt_id, {
+          answers: answersRef.current.map((a) => ({
+            assessment_item_id: `turn-${a.turn}`,
+            response_type: 'text',
+            text_response: a.text,
+          })),
+          hints_used: 0,
+        })
+        const progression = (result.progression ?? {}) as {
+          badge_awarded?: boolean
+          gym_cleared?: boolean
+        }
+        const sc = await api.getScorecard(attempt.attempt_id)
+        const card = sc.scorecard as
+          | { percentage?: number; verdict?: string; remarks?: string }
+          | null
+        if (card && typeof card.percentage === 'number') {
+          setBackendScore({
+            percentage: card.percentage,
+            verdict: card.verdict ?? 'partial',
+            remarks: card.remarks,
+            badgeAwarded: progression.badge_awarded,
+            gymCleared: progression.gym_cleared,
+          })
+        }
+      } catch {
+        /* backend offline — the local scorecard still shows */
+      }
+    })()
+  }
+
+  async function send(raw: string) {
     const text = raw.trim()
     if (!text || mode !== 'choose' || finished) return
     setInput('')
@@ -90,10 +150,30 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
     setYouMsg(text)
     setMode('listening')
+    answersRef.current.push({ turn: turnIndex, text })
 
     const next = turnIndex + 1
+    const isLast = next >= gym.turns.length
+
+    // Ask the Teacher agent (stage=gym) for the NPC's next line.
+    let teacherLine: string | null = null
+    try {
+      const res = await api.teacherTurn({
+        session_id: sessionIdRef.current,
+        message: text,
+        language: getStoredLanguage(),
+        stage: 'gym',
+        gym_id: gym.id,
+        situation_id: gym.id,
+      })
+      if (res.text) teacherLine = res.text
+    } catch {
+      /* backend offline — fall back to the scripted NPC line */
+    }
+
     replyTimer.current = setTimeout(() => {
-      if (next < gym.turns.length) {
+      if (!isLast) {
+        setNpcOverride(teacherLine)
         setTurnIndex(next)
         setMode('npc')
         setYouMsg(null)
@@ -103,20 +183,38 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
     }, 1000)
   }
 
-  function toggleVoice() {
+  async function toggleVoice() {
     if (finished || mode !== 'choose') return
     if (micOn) {
       setMicOn(false)
-      if (voiceTimer.current) clearTimeout(voiceTimer.current)
+      const rec = recorderRef.current
+      recorderRef.current = null
+      if (!rec) return
+      try {
+        const blob = await rec.stop()
+        const result = await api.transcribe(blob, getStoredLanguage())
+        if (result.transcript) {
+          setInput(result.transcript)
+          inputRef.current?.focus()
+        }
+      } catch {
+        // Voice failed — keep text input working.
+      }
       return
     }
-    setMicOn(true)
-    voiceTimer.current = setTimeout(() => {
-      const sample = gym.turns[turnIndex]?.chips[0] ?? ''
-      setInput(sample)
-      setMicOn(false)
-      inputRef.current?.focus()
-    }, 1900)
+    try {
+      recorderRef.current = await startRecording()
+      setMicOn(true)
+    } catch {
+      // Mic unavailable/denied — fall back to a sample so the UI still works.
+      setMicOn(true)
+      voiceTimer.current = setTimeout(() => {
+        const sample = gym.turns[turnIndex]?.chips[0] ?? ''
+        setInput(sample)
+        setMicOn(false)
+        inputRef.current?.focus()
+      }, 1900)
+    }
   }
 
   function replay() {
@@ -127,6 +225,9 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
     setYouMsg(null)
     setInput('')
     setMicOn(false)
+    setNpcOverride(null)
+    setBackendScore(null)
+    answersRef.current = []
     setSecondsLeft(gym.timerSeconds)
     setFinished(false)
     setShowScorecard(false)
@@ -177,7 +278,7 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
       </div>
 
       <p className="sr-only" aria-live="polite">
-        {turn.npc.kn}. {turn.npc.en}
+        {npcLine}. {npcOverride ? '' : turn.npc.en}
       </p>
       <p
         aria-hidden="true"
@@ -191,14 +292,16 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
       <div className="min-h-[2.9rem]">
         {typed.done && (
           <>
-            <p className="animate-rise mt-1.5 text-[clamp(0.78rem,1.5cqw,0.95rem)] leading-snug text-accent max-md:text-[13px]">
-              {turn.npc.roman}
-            </p>
+            {!npcOverride && (
+              <p className="animate-rise mt-1.5 text-[clamp(0.78rem,1.5cqw,0.95rem)] leading-snug text-accent max-md:text-[13px]">
+                {turn.npc.roman}
+              </p>
+            )}
             <p
               className="animate-rise mt-1 text-[clamp(0.7rem,1.35cqw,0.85rem)] leading-snug text-chalk/65 max-md:text-xs"
               style={{ animationDelay: '120ms' }}
             >
-              {turn.npc.en}
+              {npcOverride ?? turn.npc.en}
             </p>
           </>
         )}
@@ -375,6 +478,7 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <LanguageSelect className="hidden sm:inline-flex" />
           <button
             type="button"
             onClick={() => setNotesOpen((v) => !v)}
@@ -619,6 +723,26 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
                     {gym.feedback}
                   </p>
                 </div>
+
+                {backendScore && (
+                  <div className="mt-4 border-2 border-dashed border-border bg-background p-3">
+                    <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                      Sage&apos;s evaluation
+                    </p>
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-foreground">
+                      Score {Math.round(backendScore.percentage)}% ·{' '}
+                      <span className="text-accent uppercase">{backendScore.verdict}</span>
+                    </p>
+                    {backendScore.remarks && (
+                      <p className="mt-1 text-[12px] leading-relaxed text-muted">{backendScore.remarks}</p>
+                    )}
+                    {backendScore.badgeAwarded && (
+                      <p className="mt-1.5 text-[12px] leading-relaxed text-accent">
+                        Badge awarded · Gym cleared
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div className="mt-4 flex flex-wrap items-center gap-2">
                   <Tag tone="primary">+{gym.xp} XP</Tag>

@@ -12,7 +12,9 @@ import {
 import { Equalizer, PixelButton, SageFace } from '@/components/kit'
 import { MathTool } from '@/components/math-tool'
 import { ModuleTest } from '@/components/module-test'
+import { LanguageSelect } from '@/components/language-select'
 import { api } from '@/lib/api'
+import { getStoredLanguage } from '@/lib/language'
 import { startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
@@ -243,6 +245,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const recorderRef = useRef<Recorder | null>(null)
   const sampleIndex = useRef(0)
+  const sessionIdRef = useRef(`classroom-${Math.random().toString(36).slice(2, 10)}`)
 
   const segment = lesson[pos.seg]
   const total = segmentCost(segment)
@@ -287,17 +290,33 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     setPos((p) => ({ seg: Math.min(lesson.length - 1, p.seg + 1), chars: 0 }))
   }
 
-  function submitAsk() {
+  async function submitAsk() {
     const query = askText.trim()
     if (!query) return
-    const match = SAGE_ASK_REPLIES.find((r) => r.match.test(query))
-    setAskReply(
-      match?.text ?? "Good question. In this lesson the rule is simple: thing first, ಕೊಡಿ last. Try 'ondu chahā kodi' next.",
-    )
     setAskText('')
     setAskPaused(true)
     setListening(false)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
+
+    // Ask the real Teacher agent first; fall back to the local reply if offline.
+    try {
+      const res = await api.teacherTurn({
+        session_id: sessionIdRef.current,
+        message: query,
+        language: getStoredLanguage(),
+        stage: 'academy',
+      })
+      if (res.text) {
+        setAskReply(res.text)
+        return
+      }
+    } catch {
+      /* backend offline — use the local reply below */
+    }
+    const match = SAGE_ASK_REPLIES.find((r) => r.match.test(query))
+    setAskReply(
+      match?.text ?? "Good question. In this lesson the rule is simple: thing first, ಕೊಡಿ last. Try 'ondu chahā kodi' next.",
+    )
   }
 
   function resumeLesson() {
@@ -315,7 +334,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
       if (!rec) return
       try {
         const blob = await rec.stop()
-        const result = await api.transcribe(blob, 'kn-IN')
+        const result = await api.transcribe(blob, getStoredLanguage())
         if (result.transcript) setAskText(result.transcript)
       } catch {
         // Voice failed — keep text input working.
@@ -370,6 +389,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-2 md:gap-3">
+          <LanguageSelect className="hidden sm:inline-flex" />
           <span className="hidden items-center gap-1 md:flex" aria-hidden="true">
             {lesson.map((s, i) => (
               <span

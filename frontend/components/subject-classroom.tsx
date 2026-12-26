@@ -5,6 +5,10 @@ import { Check, Mic, Pause, Play, RotateCcw, SendHorizontal, SkipForward, X } fr
 import type { SubjectBlock, SubjectLesson, SubjectSegment } from '@/lib/subject-lessons'
 import { Equalizer, PixelButton, SageFace } from '@/components/kit'
 import { LessonToolPanel } from '@/components/lesson-tools'
+import { LanguageSelect } from '@/components/language-select'
+import { api } from '@/lib/api'
+import { getStoredLanguage } from '@/lib/language'
+import { startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const TYPE_TICK_MS = 22
@@ -201,7 +205,9 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
   const [askReply, setAskReply] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const recorderRef = useRef<Recorder | null>(null)
   const sampleIndex = useRef(0)
+  const sessionIdRef = useRef(`subject-${Math.random().toString(36).slice(2, 10)}`)
 
   const segments = lesson.segments
   const segment = segments[pos.seg]
@@ -245,15 +251,31 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
     setPos((p) => ({ seg: Math.min(segments.length - 1, p.seg + 1), chars: 0 }))
   }
 
-  function submitAsk() {
+  async function submitAsk() {
     const query = askText.trim()
     if (!query) return
-    const match = lesson.askReplies.find((reply) => reply.match.test(query))
-    setAskReply(match?.text ?? lesson.fallbackReply)
     setAskText('')
     setAskPaused(true)
     setListening(false)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
+
+    // Ask the real Teacher agent first; fall back to the local reply if offline.
+    try {
+      const res = await api.teacherTurn({
+        session_id: sessionIdRef.current,
+        message: query,
+        language: getStoredLanguage(),
+        stage: 'academy',
+      })
+      if (res.text) {
+        setAskReply(res.text)
+        return
+      }
+    } catch {
+      /* backend offline — use the local reply below */
+    }
+    const match = lesson.askReplies.find((reply) => reply.match.test(query))
+    setAskReply(match?.text ?? lesson.fallbackReply)
   }
 
   function resumeLesson() {
@@ -262,18 +284,33 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
     setManualPaused(false)
   }
 
-  function toggleVoice() {
+  async function toggleVoice() {
     if (listening) {
       setListening(false)
-      if (voiceTimer.current) clearTimeout(voiceTimer.current)
+      const rec = recorderRef.current
+      recorderRef.current = null
+      if (!rec) return
+      try {
+        const blob = await rec.stop()
+        const result = await api.transcribe(blob, getStoredLanguage())
+        if (result.transcript) setAskText(result.transcript)
+      } catch {
+        // Voice failed — keep text input working.
+      }
       return
     }
-    setListening(true)
-    voiceTimer.current = setTimeout(() => {
-      setAskText(lesson.askSamples[sampleIndex.current % lesson.askSamples.length])
-      sampleIndex.current += 1
-      setListening(false)
-    }, 1900)
+    try {
+      recorderRef.current = await startRecording()
+      setListening(true)
+    } catch {
+      // Mic unavailable/denied — fall back to a sample so the UI still works.
+      setListening(true)
+      voiceTimer.current = setTimeout(() => {
+        setAskText(lesson.askSamples[sampleIndex.current % lesson.askSamples.length])
+        sampleIndex.current += 1
+        setListening(false)
+      }, 1900)
+    }
   }
 
   function reviewLesson() {
@@ -343,6 +380,7 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
         </div>
 
         <div className="flex shrink-0 items-center gap-2 md:gap-3">
+          <LanguageSelect className="hidden sm:inline-flex" />
           <span className="hidden items-center gap-1 md:flex" aria-hidden="true">
             {segments.map((s, i) => (
               <span
