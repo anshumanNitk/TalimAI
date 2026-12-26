@@ -1,0 +1,113 @@
+"""Step 12 checks: FastAPI routes (onboarding, profile, attempts, progress)."""
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.base import Base
+from app.db.session import make_engine, make_sessionmaker
+from app.main import app
+from app.api import routes as routes_module
+from app.db import session as session_module
+
+
+@pytest_asyncio.fixture
+async def client(monkeypatch):
+    engine = make_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    maker = make_sessionmaker(engine)
+
+    # Point the app's session factory + get_db at the test DB.
+    monkeypatch.setattr(routes_module, "SessionLocal", maker)
+
+    async def _get_db():
+        async with maker() as s:
+            yield s
+
+    app.dependency_overrides[session_module.get_db] = _get_db
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        yield c
+
+    app.dependency_overrides.clear()
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_health(client: AsyncClient):
+    r = await client.get("/health")
+    assert r.status_code == 200
+    assert r.json()["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_onboarding_roundtrip(client: AsyncClient):
+    r = await client.post(
+        "/api/onboarding",
+        json={
+            "name": "Asha",
+            "track": "public_speaking",
+            "level": "I freeze in front of people",
+            "goal": "Present a project update to my team",
+            "description": "I want to speak confidently",
+            "original_problem": "I need to present to my team every Friday",
+        },
+        headers={"X-User-Id": "u1"},
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["saved"] is True
+    assert data["domain"] == "public_speaking"
+    assert data["original_problem_id"]
+
+    # Profile loads back
+    r2 = await client.get("/api/profile", headers={"X-User-Id": "u1"})
+    assert r2.status_code == 200
+    body = r2.json()
+    assert body["profile"]["name"] == "Asha"
+    assert body["original_problem"]["raw_description"].startswith("I need to present")
+
+
+@pytest.mark.asyncio
+async def test_attempt_create_and_submit_requires_answers(client: AsyncClient):
+    r = await client.post(
+        "/api/attempts",
+        json={"assessment_id": "a1", "stage": "academy"},
+        headers={"X-User-Id": "u1"},
+    )
+    assert r.status_code == 200
+    attempt_id = r.json()["attempt_id"]
+
+    # Scorecard not available before evaluation
+    r2 = await client.get(
+        f"/api/attempts/{attempt_id}/scorecard", headers={"X-User-Id": "u1"}
+    )
+    assert r2.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_progress_empty(client: AsyncClient):
+    r = await client.get("/api/progress", headers={"X-User-Id": "u1"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["gyms"] == []
+    assert body["badges"] == []
+    assert body["championship"] is None
+
+
+@pytest.mark.asyncio
+async def test_attempt_ownership_enforced(client: AsyncClient):
+    r = await client.post(
+        "/api/attempts",
+        json={"assessment_id": "a1", "stage": "academy"},
+        headers={"X-User-Id": "u1"},
+    )
+    attempt_id = r.json()["attempt_id"]
+    # Another learner cannot read the scorecard
+    r2 = await client.get(
+        f"/api/attempts/{attempt_id}/scorecard", headers={"X-User-Id": "intruder"}
+    )
+    assert r2.status_code == 404

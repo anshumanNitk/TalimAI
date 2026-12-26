@@ -12,6 +12,7 @@ import {
 } from '@/lib/academy-data'
 import { Equalizer, Logo } from '@/components/kit'
 import { useTypewriter } from '@/lib/use-typewriter'
+import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 type Beat = 'name' | 'avatar' | 'track' | 'level' | 'goal' | 'build'
@@ -91,6 +92,7 @@ export function Onboarding({
   const [track, setTrack] = useState<TrackId>(startingTrack)
   const [level, setLevel] = useState(initial?.level ?? TRACK_META[startingTrack].levels[0])
   const [goal, setGoal] = useState(initial?.goal ?? TRACK_META[startingTrack].goals[0])
+  const [originalProblem, setOriginalProblem] = useState('')
   const onDoneRef = useRef(onDone)
   onDoneRef.current = onDone
 
@@ -104,18 +106,34 @@ export function Onboarding({
   useEffect(() => {
     if (!building) return
     const finishBuild = setTimeout(
-      () =>
-        onDoneRef.current({
+      () => {
+        const profile: Profile = {
           name: name.trim() || 'Learner',
           avatar: avatar ?? DEFAULT_PROFILE.avatar,
           level,
           goal,
           track,
-        }),
+        }
+        // Persist to the backend (best-effort; never block the UI on failure).
+        void api
+          .saveOnboarding({
+            name: profile.name,
+            avatar: profile.avatar,
+            level: profile.level,
+            goal: profile.goal,
+            track: profile.track,
+            description: originalProblem.trim(),
+            original_problem: originalProblem.trim() || null,
+          })
+          .catch(() => {
+            /* backend may be offline during local UI work */
+          })
+        onDoneRef.current(profile)
+      },
       3200,
     )
     return () => clearTimeout(finishBuild)
-  }, [building, name, avatar, level, goal])
+  }, [building, name, avatar, level, goal, originalProblem, track])
 
   function next() {
     setStep((s) => Math.min(s + 1, BEATS.length - 1))
@@ -357,6 +375,36 @@ export function Onboarding({
                           {g}
                         </Choice>
                       ))}
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault()
+                          next()
+                        }}
+                        className="mt-1 flex flex-col gap-2 border-2 border-dashed border-border bg-background/70 p-3"
+                      >
+                        <label
+                          htmlFor="sage-original-problem"
+                          className="font-display text-[9px] tracking-[0.14em] text-muted uppercase"
+                        >
+                          Or describe your real situation in your own words
+                        </label>
+                        <textarea
+                          id="sage-original-problem"
+                          value={originalProblem}
+                          onChange={(e) => setOriginalProblem(e.target.value)}
+                          rows={2}
+                          maxLength={400}
+                          placeholder="e.g. I need to present a project update to my team every Friday…"
+                          className="w-full resize-none border-2 border-border bg-background px-2.5 py-2 font-mono text-[14px] leading-relaxed text-foreground placeholder:text-muted/60 focus:border-primary focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 self-end border-2 border-primary bg-primary px-3 font-display text-[10px] tracking-wide text-primary-foreground uppercase pixel-shadow-sm transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+                        >
+                          Continue
+                          <ArrowRight className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </form>
                     </div>
                   )}
 
