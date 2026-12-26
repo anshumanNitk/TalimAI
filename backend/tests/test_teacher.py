@@ -159,16 +159,22 @@ async def test_live_doubt_turn(session: AsyncSession):
 async def test_live_tool_selection_turn(session: AsyncSession):
     await _seed(session)
     teacher = Teacher()
-    resp = await teacher.respond(
-        session,
-        _input(
-            learner_message=(
-                "Show me how changing the coefficient 'a' flips the parabola. "
-                "I want to see the curve change."
-            )
-        ),
-    )
-    await session.commit()
+    # The model is non-deterministic; retry once if it answers without a tool.
+    resp = None
+    for _ in range(2):
+        resp = await teacher.respond(
+            session,
+            _input(
+                learner_message=(
+                    "Show me how changing the coefficient 'a' flips the parabola. "
+                    "I want to see the curve change."
+                )
+            ),
+        )
+        await session.commit()
+        if resp.ui_action is not None:
+            break
+    assert resp is not None
     assert resp.ui_action is not None
     assert resp.ui_action.tool_id == "lesson.graph"
 

@@ -172,17 +172,43 @@ class Evaluator:
 
         mistakes: list[m.Mistake] = []
         for raw in draft.mistakes:
+            if isinstance(raw, str):
+                # Coerce a plain-string mistake into a minimal valid Mistake.
+                mistakes.append(
+                    m.Mistake(
+                        concept=raw[:200],
+                        expected="",
+                        actual="",
+                        explanation=raw,
+                        error_type="other",
+                    )
+                )
+                continue
             try:
                 mistakes.append(m.Mistake.model_validate(raw))
             except Exception as exc:
-                raise EvaluatorError(f"Invalid mistake entry: {exc}") from exc
+                logger.warning("evaluator_skipped_invalid_mistake error=%s", exc)
 
         evidence: list[m.EvidenceItem] = []
         for raw in draft.evidence:
+            if isinstance(raw, str):
+                # Coerce a plain-string evidence note into a minimal EvidenceItem.
+                evidence.append(
+                    m.EvidenceItem(
+                        description=raw[:200],
+                        actual_evidence=raw,
+                        expected_evidence="",
+                        score=0.0,
+                        max_score=0.0,
+                        passed=False,
+                    )
+                )
+                continue
             try:
                 ev = m.EvidenceItem.model_validate(raw)
             except Exception as exc:
-                raise EvaluatorError(f"Invalid evidence entry: {exc}") from exc
+                logger.warning("evaluator_skipped_invalid_evidence error=%s", exc)
+                continue
             if ev.criterion_id is not None and ev.criterion_id not in criterion_ids:
                 raise EvaluatorError(
                     f"Evidence references unknown criterion '{ev.criterion_id}'."

@@ -127,7 +127,8 @@ class EvaluatorDraft(AppModel):
     dimension_scores: dict[str, float] = Field(default_factory=dict)
     strengths: list[str] = Field(default_factory=list)
     weaknesses: list[str] = Field(default_factory=list)
-    mistakes: list[dict[str, Any]] = Field(default_factory=list)
-    evidence: list[dict[str, Any]] = Field(default_factory=list)
+    # Entries may be objects or plain strings; coerced in the Evaluator.
+    mistakes: list[Any] = Field(default_factory=list)
+    evidence: list[Any] = Field(default_factory=list)
     remarks: str = ""
     improvement_suggestions: list[str] = Field(default_factory=list)
