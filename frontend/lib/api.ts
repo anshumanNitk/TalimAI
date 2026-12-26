@@ -157,4 +157,32 @@ export const api = {
       undefined,
       userId,
     ),
+
+  /** Transcribe recorded audio with Saaras v4. */
+  transcribe: async (audio: Blob, languageCode?: string, userId?: string) => {
+    const form = new FormData()
+    form.append('file', audio, 'audio.webm')
+    const qs = languageCode ? `?language_code=${encodeURIComponent(languageCode)}` : ''
+    const res = await fetch(`${API_BASE}/api/voice/transcribe${qs}`, {
+      method: 'POST',
+      headers: { 'X-User-Id': userId ?? DEMO_USER_ID },
+      body: form,
+    })
+    if (!res.ok) throw new Error(`API ${res.status}: ${res.statusText}`)
+    return (await res.json()) as { transcript: string; language_code?: string }
+  },
+
+  /** Synthesize Sage's reply with Bulbul v4 Flash; returns an audio_ref. */
+  speak: (text: string, languageCode?: string, userId?: string) =>
+    request<{ audio_ref: string }>(
+      '/api/voice/speak',
+      {
+        method: 'POST',
+        body: JSON.stringify({ text, language_code: languageCode }),
+      },
+      userId,
+    ),
+
+  /** URL for a generated audio artifact. */
+  audioUrl: (audioRef: string) => `${API_BASE}/api/voice/${audioRef}`,
 }

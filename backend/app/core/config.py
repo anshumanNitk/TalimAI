@@ -36,6 +36,19 @@ class Settings(BaseSettings):
     sarvam_chat_temperature: float | None = None
     sarvam_chat_timeout_seconds: float = 60.0
 
+    # Sarvam voice configuration.
+    sarvam_stt_model: str = "saaras:v4"
+    sarvam_stt_mode: str = "transcribe"
+    sarvam_tts_model: str = "bulbul:v4-flash"
+    sarvam_tts_speaker: str = "shubh_en_ads"
+    sarvam_tts_language: str = "en-IN"
+    sarvam_stt_language: str = "en-IN"
+
+    # Local directory for generated audio artifacts (git-ignored).
+    audio_artifact_dir: str = Field(
+        default_factory=lambda: str(BACKEND_DIR / "artifacts" / "audio")
+    )
+
     # PostgreSQL in production (postgresql+asyncpg://...). Falls back to a local
     # SQLite file for development when DATABASE_URL is not set.
     database_url: str = Field(

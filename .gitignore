@@ -36,3 +36,6 @@ backend/scripts/_smoke_*.wav
 # Local development database
 *.db
 *.sqlite3
+
+# Generated audio artifacts
+backend/artifacts/

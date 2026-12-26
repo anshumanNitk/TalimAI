@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +20,7 @@ from app.repositories import memory_repo as repo
 from app.schemas import memory as m
 from app.schemas.api_requests import OnboardingProfileRequest
 from app.services.progression_service import ProgressionService
+from app.services.voice_service import VoiceService, get_voice_service
 
 router = APIRouter(prefix="/api", tags=["talim"])
 
@@ -342,3 +344,66 @@ async def championship_report(
         "championship": championship.model_dump(mode="json"),
         "comparison": comparison,
     }
+
+
+# ---------------------------------------------------------------------------
+# Voice (Saaras v4 STT + Bulbul v4 Flash TTS)
+# ---------------------------------------------------------------------------
+
+
+class TTSBody(BaseModel):
+    text: str
+    language_code: str | None = None
+    speaker: str | None = None
+
+
+@router.post("/voice/transcribe")
+async def voice_transcribe(
+    file: UploadFile = File(...),
+    language_code: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Transcribe uploaded learner audio with Saaras v4."""
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio upload.")
+    svc = get_voice_service()
+    try:
+        result = svc.transcribe(
+            audio_bytes,
+            language_code=language_code,
+            filename=file.filename or "audio.wav",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Transcription failed: {exc}") from exc
+    return result
+
+
+@router.post("/voice/speak")
+async def voice_speak(
+    body: TTSBody,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Synthesize Sage's reply with Bulbul v4 Flash; returns an audio_ref."""
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="Empty text.")
+    svc = get_voice_service()
+    try:
+        result = svc.synthesize(
+            body.text,
+            language_code=body.language_code,
+            speaker=body.speaker,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Synthesis failed: {exc}") from exc
+    return {"audio_ref": result["audio_ref"], "request_id": result["request_id"]}
+
+
+@router.get("/voice/audio/{artifact_id}")
+async def voice_audio(artifact_id: str) -> Response:
+    """Serve a generated audio artifact by id."""
+    svc = get_voice_service()
+    path = svc.artifact_path(f"audio/{artifact_id}")
+    if path is None:
+        raise HTTPException(status_code=404, detail="Audio not found.")
+    return Response(content=path.read_bytes(), media_type="audio/wav")

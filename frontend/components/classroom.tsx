@@ -12,6 +12,8 @@ import {
 import { Equalizer, PixelButton, SageFace } from '@/components/kit'
 import { MathTool } from '@/components/math-tool'
 import { ModuleTest } from '@/components/module-test'
+import { api } from '@/lib/api'
+import { startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const TYPE_TICK_MS = 22
@@ -239,6 +241,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
   const [askReply, setAskReply] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const recorderRef = useRef<Recorder | null>(null)
   const sampleIndex = useRef(0)
 
   const segment = lesson[pos.seg]
@@ -303,18 +306,34 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     setManualPaused(false)
   }
 
-  function toggleVoice() {
+  async function toggleVoice() {
     if (listening) {
+      // Stop recording and transcribe with Saaras v4.
       setListening(false)
-      if (voiceTimer.current) clearTimeout(voiceTimer.current)
+      const rec = recorderRef.current
+      recorderRef.current = null
+      if (!rec) return
+      try {
+        const blob = await rec.stop()
+        const result = await api.transcribe(blob, 'kn-IN')
+        if (result.transcript) setAskText(result.transcript)
+      } catch {
+        // Voice failed — keep text input working.
+      }
       return
     }
-    setListening(true)
-    voiceTimer.current = setTimeout(() => {
-      setAskText(SAGE_ASK_SAMPLES[sampleIndex.current % SAGE_ASK_SAMPLES.length])
-      sampleIndex.current += 1
-      setListening(false)
-    }, 1900)
+    try {
+      recorderRef.current = await startRecording()
+      setListening(true)
+    } catch {
+      // Mic unavailable/denied — fall back to a sample so the UI still works.
+      setListening(true)
+      voiceTimer.current = setTimeout(() => {
+        setAskText(SAGE_ASK_SAMPLES[sampleIndex.current % SAGE_ASK_SAMPLES.length])
+        sampleIndex.current += 1
+        setListening(false)
+      }, 1900)
+    }
   }
 
   if (phase === 'test') {

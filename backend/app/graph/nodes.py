@@ -108,6 +108,9 @@ class GraphNodes:
                 await session.commit()
         except LearningDesignerError as exc:
             return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - never crash the request
+            logger.exception("learning_designer_node_failed")
+            return {"error": f"Learning Designer unavailable: {exc}"}
         return {
             "response": {
                 "kind": "learning_plan",
@@ -148,6 +151,9 @@ class GraphNodes:
                 await session.commit()
         except TeacherError as exc:
             return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - never crash the request
+            logger.exception("teacher_node_failed")
+            return {"error": f"Teacher unavailable: {exc}"}
 
         return {
             "response": {
@@ -208,6 +214,9 @@ class GraphNodes:
                 await session.commit()
         except EvaluatorError as exc:
             return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - never crash the request
+            logger.exception("evaluator_node_failed")
+            return {"error": f"Evaluator unavailable: {exc}"}
 
         return {
             "response": {
@@ -231,6 +240,9 @@ class GraphNodes:
                 await session.commit()
         except ProgressionError as exc:
             return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 - never crash the request
+            logger.exception("progression_node_failed")
+            return {"error": f"Progression unavailable: {exc}"}
 
         response = dict(state.get("response") or {})
         response["progression"] = result
