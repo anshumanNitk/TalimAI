@@ -102,9 +102,10 @@ class TeacherDraft(AppModel):
 class LessonBlockDraft(AppModel):
     """A board block in a generated lesson."""
 
-    kind: Literal["kicker", "title", "note", "rule", "bullets"]
+    kind: Literal["kicker", "title", "note", "rule", "eq", "code", "bullets", "facts"]
     text: str | None = None
-    items: list[str] = Field(default_factory=list)
+    # ``bullets`` uses list[str]; ``facts`` uses list[{label, value}].
+    items: list[Any] = Field(default_factory=list)
 
 
 class LessonSegmentDraft(AppModel):

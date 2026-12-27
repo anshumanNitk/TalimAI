@@ -25,6 +25,12 @@ class OnboardingProfileRequest(AppModel):
 
     preferred_language: str = "English"
 
+    # Dynamic selections from the onboarding flow. When provided these override
+    # the track-derived defaults so the curriculum matches the learner's choice.
+    domain: str | None = None
+    topic: str | None = None
+    language_code: str | None = None
+
 
 class TeacherTurnRequest(AppModel):
     session_id: str

@@ -128,9 +128,10 @@ export const MODULE_TEST_XP = 80
 /* ------------------------------------------------------------------ */
 
 export type BoardBlock =
-  | { kind: 'kicker' | 'title' | 'note' | 'rule'; text: string }
+  | { kind: 'kicker' | 'title' | 'note' | 'rule' | 'eq' | 'code'; text: string }
   | { kind: 'phrase'; kn: string; roman: string; en: string }
   | { kind: 'bullets'; items: string[] }
+  | { kind: 'facts'; items: { label: string; value: string }[] }
   | {
       kind: 'formula'
       items: { kn: string; roman: string; en: string }[]

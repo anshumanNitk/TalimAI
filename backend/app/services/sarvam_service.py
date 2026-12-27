@@ -105,6 +105,38 @@ class SarvamService:
         # Some paths may return a dict; validate explicitly.
         return schema.model_validate(result)
 
+    # -- streaming --------------------------------------------------------
+
+    async def stream_text(
+        self,
+        messages: list[BaseMessage] | list[tuple[str, str]],
+        *,
+        model: str | None = None,
+        max_tokens: int | None = None,
+        temperature: float | None = None,
+    ):
+        """Yield text chunks from the chat model as they arrive.
+
+        Used by the streaming voice path so TTS can start before the full
+        response is generated. Falls back to a single chunk if the model does
+        not stream.
+        """
+        llm = self.build_chat_model(
+            model=model, max_tokens=max_tokens, temperature=temperature
+        )
+        async for chunk in llm.astream(messages):
+            content = getattr(chunk, "content", None)
+            if isinstance(content, str) and content:
+                yield content
+            elif isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        text = part.get("text")
+                        if text:
+                            yield text
+                    elif isinstance(part, str) and part:
+                        yield part
+
     # -- helpers ----------------------------------------------------------
 
     @staticmethod

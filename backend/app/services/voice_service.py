@@ -68,7 +68,42 @@ class VoiceService:
             "request_id": response.request_id,
         }
 
+    # -- dictate (voice onboarding / note-taking) -------------------------
+
+    def dictate(
+        self,
+        audio_bytes: bytes,
+        *,
+        language_code: str | None = None,
+        filename: str = "audio.wav",
+    ) -> dict[str, Any]:
+        """Transcribe + clean up a short recording with Sarvam Dictate."""
+        client = self._get_client()
+        import io
+
+        response = client.dictate.transcribe(
+            file=(filename, io.BytesIO(audio_bytes)),
+            language_code=language_code or self._settings.sarvam_stt_language,
+        )
+        return {
+            "transcript": response.transcript,
+            "text": response.text,
+            "language_code": response.language_code,
+            "request_id": response.request_id,
+        }
+
     # -- text to speech ---------------------------------------------------
+
+    def resolve_speaker(
+        self, language_code: str | None = None, speaker: str | None = None
+    ) -> str:
+        """Pick the speaker persona for a language (explicit speaker wins)."""
+        if speaker:
+            return speaker
+        lang = language_code or self._settings.sarvam_tts_language
+        return self._settings.sarvam_tts_speaker_by_language.get(
+            lang, self._settings.sarvam_tts_speaker
+        )
 
     def synthesize(
         self,
@@ -79,12 +114,17 @@ class VoiceService:
     ) -> dict[str, Any]:
         """Synthesize speech with Bulbul v4 Flash and save a WAV artifact."""
         client = self._get_client()
+        lang = language_code or self._settings.sarvam_tts_language
         response = client.text_to_speech.convert(
             text=text,
-            language_code=language_code or self._settings.sarvam_tts_language,
-            speaker=speaker or self._settings.sarvam_tts_speaker,
+            language_code=lang,
+            speaker=self.resolve_speaker(lang, speaker),
             model=self._settings.sarvam_tts_model,
             output_audio_codec="wav",
+            pace=self._settings.sarvam_tts_pace,
+            pitch=self._settings.sarvam_tts_pitch,
+            loudness=self._settings.sarvam_tts_loudness,
+            temperature=self._settings.sarvam_tts_temperature,
         )
         if not response.audios:
             raise RuntimeError("TTS returned no audio.")

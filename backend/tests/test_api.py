@@ -36,6 +36,13 @@ async def client(monkeypatch):
     await engine.dispose()
 
 
+def _auth_headers(user_id: str) -> dict[str, str]:
+    """Create a valid session token for a test user."""
+    from app.services.auth_service import get_auth_service
+
+    return {"Authorization": f"Bearer {get_auth_service().create_token(user_id)}"}
+
+
 @pytest.mark.asyncio
 async def test_health(client: AsyncClient):
     r = await client.get("/health")
@@ -55,7 +62,7 @@ async def test_onboarding_roundtrip(client: AsyncClient):
             "description": "I want to speak confidently",
             "original_problem": "I need to present to my team every Friday",
         },
-        headers={"X-User-Id": "u1"},
+        headers=_auth_headers("u1"),
     )
     assert r.status_code == 200
     data = r.json()
@@ -64,7 +71,7 @@ async def test_onboarding_roundtrip(client: AsyncClient):
     assert data["original_problem_id"]
 
     # Profile loads back
-    r2 = await client.get("/api/profile", headers={"X-User-Id": "u1"})
+    r2 = await client.get("/api/profile", headers=_auth_headers("u1"))
     assert r2.status_code == 200
     body = r2.json()
     assert body["profile"]["name"] == "Asha"
@@ -76,21 +83,21 @@ async def test_attempt_create_and_submit_requires_answers(client: AsyncClient):
     r = await client.post(
         "/api/attempts",
         json={"assessment_id": "a1", "stage": "academy"},
-        headers={"X-User-Id": "u1"},
+        headers=_auth_headers("u1"),
     )
     assert r.status_code == 200
     attempt_id = r.json()["attempt_id"]
 
     # Scorecard not available before evaluation
     r2 = await client.get(
-        f"/api/attempts/{attempt_id}/scorecard", headers={"X-User-Id": "u1"}
+        f"/api/attempts/{attempt_id}/scorecard", headers=_auth_headers("u1")
     )
     assert r2.status_code == 404
 
 
 @pytest.mark.asyncio
 async def test_progress_empty(client: AsyncClient):
-    r = await client.get("/api/progress", headers={"X-User-Id": "u1"})
+    r = await client.get("/api/progress", headers=_auth_headers("u1"))
     assert r.status_code == 200
     body = r.json()
     assert body["gyms"] == []
@@ -103,12 +110,12 @@ async def test_attempt_ownership_enforced(client: AsyncClient):
     r = await client.post(
         "/api/attempts",
         json={"assessment_id": "a1", "stage": "academy"},
-        headers={"X-User-Id": "u1"},
+        headers=_auth_headers("u1"),
     )
     attempt_id = r.json()["attempt_id"]
     # Another learner cannot read the scorecard
     r2 = await client.get(
-        f"/api/attempts/{attempt_id}/scorecard", headers={"X-User-Id": "intruder"}
+        f"/api/attempts/{attempt_id}/scorecard", headers=_auth_headers("intruder")
     )
     assert r2.status_code == 404
 
@@ -133,7 +140,7 @@ async def test_lesson_endpoint_returns_segments(client: AsyncClient, monkeypatch
 
     monkeypatch.setattr(Teacher, "generate_lesson", fake_generate)
     r = await client.post(
-        "/api/lesson", json={"language": "English"}, headers={"X-User-Id": "u1"}
+        "/api/lesson", json={"language": "English"}, headers=_auth_headers("u1")
     )
     assert r.status_code == 200
     body = r.json()

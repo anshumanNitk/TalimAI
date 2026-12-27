@@ -6,35 +6,42 @@ import {
   AVATARS,
   DEFAULT_PROFILE,
   TRACK_META,
-  TRACKS,
   type Profile,
   type TrackId,
 } from '@/lib/academy-data'
 import { Equalizer, Logo } from '@/components/kit'
 import { useTypewriter } from '@/lib/use-typewriter'
 import { api } from '@/lib/api'
-import { getStoredLanguage } from '@/lib/language'
-import { playAudio, startRecording, type Recorder } from '@/lib/voice'
+import { getStoredLanguage, setStoredLanguage } from '@/lib/language'
+import { playAudio, startRecording, streamSpeak, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 type Beat = 'name' | 'avatar' | 'track' | 'level' | 'goal' | 'build'
 
 const BEATS: Beat[] = ['name', 'avatar', 'track', 'level', 'goal', 'build']
 
-function sageLine(beat: Beat, name: string, level: string, track: TrackId): string {
+function sageLine(
+  beat: Beat,
+  name: string,
+  level: string,
+  track: TrackId,
+  languageLabel?: string,
+): string {
   switch (beat) {
     case 'name':
-      return "Namaskāra! I'm Sage — the one who'll be teaching you here. Before we begin… what should I call you?"
+      return "Hello! I'm Sage — the one who'll be teaching you here. Before we begin… what should I call you?"
     case 'avatar':
       return `${name}! A good name. Now, who walks into the academy beside you? Pick the face you'll wear in the Gyms.`
     case 'track':
       return 'Ha! This is going to be fun. What shall I teach you?'
     case 'level':
-      return TRACK_META[track].subjectLine
+      return languageLabel
+        ? `${languageLabel}! My favourite subject. And where are you starting from?`
+        : TRACK_META[track].subjectLine
     case 'goal':
       return `"${level}" — an honest answer, I like that. Last thing: a real situation you want to handle out there?`
     case 'build':
-      return `Then it's settled, ${name}. Give me a moment — I'm shaping six modules and preparing your first session.`
+      return `Then it's settled, ${name}. Give me a moment — I'm shaping your modules and preparing your first session.`
   }
 }
 
@@ -98,6 +105,167 @@ export function Onboarding({
   const onDoneRef = useRef(onDone)
   onDoneRef.current = onDone
 
+  // Dynamic intent flow (Prism classifies the learner's free-form goal).
+  const [intentText, setIntentText] = useState('')
+  const [intentDomain, setIntentDomain] = useState<string | null>(null)
+  const [intentBusy, setIntentBusy] = useState(false)
+  const [intentError, setIntentError] = useState<string | null>(null)
+  const [chosenLanguage, setChosenLanguage] = useState<string | null>(null)
+  const [chosenTopic, setChosenTopic] = useState<string | null>(null)
+
+  const LANGUAGE_OPTIONS = [
+    { code: 'hi-IN', label: 'Hindi' },
+    { code: 'en-IN', label: 'English' },
+    { code: 'kn-IN', label: 'Kannada' },
+    { code: 'ta-IN', label: 'Tamil' },
+    { code: 'te-IN', label: 'Telugu' },
+    { code: 'ml-IN', label: 'Malayalam' },
+    { code: 'mr-IN', label: 'Marathi' },
+    { code: 'bn-IN', label: 'Bengali' },
+    { code: 'gu-IN', label: 'Gujarati' },
+  ]
+
+  // Domain choices shown when the learner picks instead of typing. "Languages"
+  // leads to the language list; the others lead to their topic list.
+  const DOMAIN_OPTIONS: { id: string; name: string; desc: string; hint: string }[] = [
+    {
+      id: 'language',
+      name: 'Languages',
+      desc: 'Speak, understand and hold a real conversation in a new language.',
+      hint: 'Spoken · any language',
+    },
+    {
+      id: 'mathematics',
+      name: 'Maths',
+      desc: 'Plot quadratics and solve equations step by step.',
+      hint: 'Graphs & equations',
+    },
+    {
+      id: 'coding',
+      name: 'Coding',
+      desc: 'Write code, run samples and pass a test suite.',
+      hint: 'Logic & code',
+    },
+    {
+      id: 'public_speaking',
+      name: 'Public Speaking',
+      desc: 'Present, persuade and handle questions with confidence.',
+      hint: 'Voice · en-IN',
+    },
+  ]
+
+  const TOPIC_OPTIONS: Record<string, { id: string; label: string }[]> = {
+    mathematics: [
+      { id: 'quadratics', label: 'Quadratics & graphs' },
+      { id: 'equations', label: 'Simultaneous equations' },
+      { id: 'algebra', label: 'Algebra basics' },
+      { id: 'geometry', label: 'Geometry' },
+    ],
+    coding: [
+      { id: 'loops', label: 'Loops' },
+      { id: 'functions', label: 'Functions' },
+      { id: 'debugging', label: 'Debugging' },
+      { id: 'data_structures', label: 'Data structures' },
+    ],
+    public_speaking: [
+      { id: 'openings', label: 'Strong openings' },
+      { id: 'project_updates', label: 'Project updates' },
+      { id: 'handling_questions', label: 'Handling tough questions' },
+      { id: 'storytelling', label: 'Storytelling' },
+    ],
+  }
+
+  /** Local keyword fallback so intent works even if the backend is unreachable. */
+  function localClassify(text: string): { domain: string; language_code?: string } {
+    const t = text.toLowerCase()
+    const langMap: { code: string; words: string[] }[] = [
+      { code: 'hi-IN', words: ['hindi', 'हिंदी', 'हिन्दी'] },
+      { code: 'en-IN', words: ['english', 'अंग्रेज़ी', 'अंग्रेजी'] },
+      { code: 'kn-IN', words: ['kannada', 'ಕನ್ನಡ'] },
+      { code: 'ta-IN', words: ['tamil', 'தமிழ்'] },
+      { code: 'te-IN', words: ['telugu', 'తెలుగు'] },
+      { code: 'ml-IN', words: ['malayalam', 'മലയാളം'] },
+      { code: 'mr-IN', words: ['marathi', 'मराठी'] },
+      { code: 'bn-IN', words: ['bengali', 'বাংলা'] },
+      { code: 'gu-IN', words: ['gujarati', 'ગુજરાતી'] },
+    ]
+    const foundLang = langMap.find((l) => l.words.some((w) => t.includes(w)))
+    if (foundLang) return { domain: 'language', language_code: foundLang.code }
+    if (/(math|algebra|equation|graph|quadratic|geometry|number)/.test(t)) {
+      return { domain: 'mathematics' }
+    }
+    if (/(cod|program|python|javascript|loop|function|debug|software)/.test(t)) {
+      return { domain: 'coding' }
+    }
+    if (/(speak|present|public|speech|interview|stage|audience)/.test(t)) {
+      return { domain: 'public_speaking' }
+    }
+    if (/(language|speak|talk|conversation|fluent)/.test(t)) {
+      return { domain: 'language' }
+    }
+    return { domain: 'language' }
+  }
+
+  async function classifyIntent(overrideText?: string) {
+    const text = (overrideText ?? intentText).trim()
+    if (!text || intentBusy) return
+    setIntentBusy(true)
+    setIntentError(null)
+    let domain: string
+    let languageCode: string | undefined
+    try {
+      const res = await api.classifyIntent(text)
+      domain = res.domain
+      languageCode = res.language_code
+    } catch {
+      // Backend unreachable — fall back to local keyword classification.
+      const local = localClassify(text)
+      domain = local.domain
+      languageCode = local.language_code
+    }
+    try {
+      setIntentDomain(domain)
+      if (domain === 'language') {
+        if (languageCode) {
+          setChosenLanguage(languageCode)
+          setStoredLanguage(languageCode)
+          setTrack('kannada')
+          setLevel(TRACK_META.kannada.levels[0])
+          setGoal(text)
+          next()
+          return
+        }
+        setChosenLanguage(null)
+      } else {
+        setChosenTopic(null)
+      }
+    } finally {
+      setIntentBusy(false)
+    }
+  }
+
+  function pickLanguage(code: string, label: string) {
+    setChosenLanguage(code)
+    // Persist the chosen language so Sage speaks and listens in it everywhere.
+    setStoredLanguage(code)
+    setTrack('kannada')
+    setLevel(TRACK_META.kannada.levels[0])
+    setGoal(`Learn ${label} for real situations`)
+    rememberAnswer(`I want to learn ${label}.`)
+    next()
+  }
+
+  function pickTopic(domain: string, topicId: string, label: string) {
+    setChosenTopic(topicId)
+    const t: TrackId =
+      domain === 'mathematics' ? 'maths' : domain === 'coding' ? 'coding' : 'public_speaking'
+    setTrack(t)
+    setLevel(TRACK_META[t].levels[0])
+    setGoal(label)
+    rememberAnswer(`I want to learn ${label}.`)
+    next()
+  }
+
   // Voice conversation with Sage (mic on by default; typing still available).
   const [micOn, setMicOn] = useState(true)
   const [listening, setListening] = useState(false)
@@ -106,7 +274,23 @@ export function Onboarding({
   const [chatBusy, setChatBusy] = useState(false)
   const recorderRef = useRef<Recorder | null>(null)
   const stopAudioRef = useRef<(() => void) | null>(null)
-  const sessionIdRef = useRef(`onboarding-${Math.random().toString(36).slice(2, 10)}`)
+  // Persistent onboarding session so Sage remembers the conversation across
+  // refreshes and turns.
+  const sessionIdRef = useRef<string>('')
+  if (!sessionIdRef.current) {
+    if (typeof window !== 'undefined') {
+      const stored = window.localStorage.getItem('talim.onboarding.session')
+      if (stored) {
+        sessionIdRef.current = stored
+      } else {
+        const fresh = `onboarding-${Math.random().toString(36).slice(2, 10)}`
+        window.localStorage.setItem('talim.onboarding.session', fresh)
+        sessionIdRef.current = fresh
+      }
+    } else {
+      sessionIdRef.current = `onboarding-${Math.random().toString(36).slice(2, 10)}`
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -114,6 +298,8 @@ export function Onboarding({
       recorderRef.current?.cancel()
     }
   }, [])
+
+  const speakLang = chosenLanguage ?? getStoredLanguage()
 
   async function sendChat(raw: string) {
     const text = raw.trim()
@@ -126,22 +312,48 @@ export function Onboarding({
       const res = await api.teacherTurn({
         session_id: sessionIdRef.current,
         message: text,
-        language: getStoredLanguage(),
+        language: speakLang,
         stage: 'onboarding',
       })
       const reply = res.text || 'Tell me a little more about what you want to learn.'
       setChatReply(reply)
-      try {
-        const spoken = await api.speak(reply, getStoredLanguage())
-        if (spoken.audio_ref) stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
-      } catch {
-        /* TTS unavailable — text reply still shows */
-      }
+      // Speak the reply with streaming TTS (complete-file fallback).
+      const handle = streamSpeak({
+        text: reply,
+        languageCode: speakLang,
+        onError: () => {
+          void api
+            .speak(reply, speakLang)
+            .then((spoken) => {
+              if (spoken.audio_ref) stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
+            })
+            .catch(() => {
+              /* TTS unavailable — text reply still shows */
+            })
+        },
+      })
+      stopAudioRef.current = () => handle.stop()
     } catch {
       setChatReply('I could not reach the teacher just now — try again in a moment.')
     } finally {
       setChatBusy(false)
     }
+  }
+
+  /** Record a beat answer with the Teacher so Sage remembers the conversation. */
+  function rememberAnswer(text: string) {
+    const trimmed = text.trim()
+    if (!trimmed) return
+    void api
+      .teacherTurn({
+        session_id: sessionIdRef.current,
+        message: trimmed,
+        language: speakLang,
+        stage: 'onboarding',
+      })
+      .catch(() => {
+        /* memory is best-effort; never block onboarding */
+      })
   }
 
   async function toggleMic() {
@@ -152,8 +364,23 @@ export function Onboarding({
       if (!rec) return
       try {
         const blob = await rec.stop()
-        const result = await api.transcribe(blob, getStoredLanguage())
-        if (result.transcript) await sendChat(result.transcript)
+        const result = await api.transcribe(blob, speakLang)
+        const transcript = (result.transcript || '').trim()
+        if (!transcript) return
+        // Route the spoken answer into the current onboarding beat so voice
+        // actually drives the flow (name, track, goal), not just chat.
+        if (beat === 'name') {
+          setName(transcript.slice(0, 24))
+          next()
+        } else if (beat === 'track') {
+          setIntentText(transcript)
+          await classifyIntent(transcript)
+        } else if (beat === 'goal') {
+          setOriginalProblem(transcript)
+          next()
+        } else {
+          await sendChat(transcript)
+        }
       } catch {
         /* transcription failed — typing still works */
       }
@@ -171,8 +398,62 @@ export function Onboarding({
   const beat = BEATS[step]
   const building = beat === 'build'
   const displayName = name.trim() || 'traveller'
-  const line = sageLine(beat, displayName, level, track)
-  const { shown, done, finish } = useTypewriter(line, 18)
+  // Goal options: for the language track, use the chosen language's name so
+  // the goals are not hardcoded to Kannada.
+  const chosenLangLabel =
+    LANGUAGE_OPTIONS.find((l) => l.code === chosenLanguage)?.label ?? 'Kannada'
+  const line = sageLine(
+    beat,
+    displayName,
+    level,
+    track,
+    track === 'kannada' ? chosenLangLabel : undefined,
+  )
+  const { shown, done, finish } = useTypewriter(line, 12)
+  const goalOptions =
+    track === 'kannada'
+      ? [
+          `Order food & ride autos in ${chosenLangLabel}`,
+          `Make small talk with neighbours in ${chosenLangLabel}`,
+          `Handle a visit to the clinic in ${chosenLangLabel}`,
+        ]
+      : meta.goals
+
+  // Sage speaks each onboarding line (streaming TTS, complete-file fallback).
+  const spokenLineRef = useRef<string>('')
+  useEffect(() => {
+    if (building) return
+    if (spokenLineRef.current === line) return
+    spokenLineRef.current = line
+    let cancelled = false
+    let fellBack = false
+
+    const fallback = async () => {
+      if (cancelled || fellBack) return
+      fellBack = true
+      try {
+        const res = await api.speak(line, speakLang)
+        if (cancelled || !res.audio_ref) return
+        stopAudioRef.current = playAudio(api.audioUrl(res.audio_ref))
+      } catch {
+        /* TTS unavailable — text still shows */
+      }
+    }
+
+    const handle = streamSpeak({
+      text: line,
+      languageCode: speakLang,
+      onError: () => {
+        void fallback()
+      },
+    })
+    stopAudioRef.current = () => handle.stop()
+
+    return () => {
+      cancelled = true
+      handle.stop()
+    }
+  }, [line, building, speakLang])
 
   useEffect(() => {
     if (!building) return
@@ -195,6 +476,10 @@ export function Onboarding({
             track: profile.track,
             description: originalProblem.trim(),
             original_problem: originalProblem.trim() || null,
+            preferred_language: speakLang,
+            domain: intentDomain ?? undefined,
+            topic: chosenTopic ?? undefined,
+            language_code: chosenLanguage ?? undefined,
           })
           .catch(() => {
             /* backend may be offline during local UI work */
@@ -204,7 +489,7 @@ export function Onboarding({
       3200,
     )
     return () => clearTimeout(finishBuild)
-  }, [building, name, avatar, level, goal, originalProblem, track])
+  }, [building, name, avatar, level, goal, originalProblem, track, speakLang, intentDomain, chosenTopic, chosenLanguage])
 
   function next() {
     setStep((s) => Math.min(s + 1, BEATS.length - 1))
@@ -381,7 +666,10 @@ export function Onboarding({
                     <form
                       onSubmit={(e) => {
                         e.preventDefault()
-                        if (name.trim()) next()
+                        if (name.trim()) {
+                          rememberAnswer(`My name is ${name.trim()}.`)
+                          next()
+                        }
                       }}
                       className="flex flex-wrap items-center gap-2 border-2 border-border bg-background/80 px-3 py-2"
                     >
@@ -453,23 +741,95 @@ export function Onboarding({
                   )}
 
                   {beat === 'track' && (
-                    <div role="group" aria-label="What do you want to learn" className="flex flex-col gap-2">
-                      {TRACKS.map((t) => (
-                        <Choice
-                          key={t.id}
-                          selected={track === t.id}
-                          hint={t.tag}
-                          onClick={() => {
-                            setTrack(t.id)
-                            setLevel(TRACK_META[t.id].levels[0])
-                            setGoal(TRACK_META[t.id].goals[0])
-                            next()
-                          }}
-                        >
-                          <span className="font-display text-[11px] tracking-wide text-foreground uppercase">{t.name}</span>
-                          <span className="mt-1 block text-[13px] leading-relaxed text-muted">{t.desc}</span>
-                        </Choice>
-                      ))}
+                    <div className="flex flex-col gap-3">
+                      {!intentDomain && (
+                        <>
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault()
+                              void classifyIntent()
+                            }}
+                            className="flex flex-col gap-2 border-2 border-border bg-background/80 p-3"
+                          >
+                            <label
+                              htmlFor="sage-intent"
+                              className="font-display text-[9px] tracking-[0.14em] text-muted uppercase"
+                            >
+                              What do you want to learn? Tell Sage in your own words
+                            </label>
+                            <textarea
+                              id="sage-intent"
+                              value={intentText}
+                              onChange={(e) => setIntentText(e.target.value)}
+                              rows={2}
+                              maxLength={300}
+                              placeholder="e.g. I want to speak Hindi confidently for job interviews…"
+                              className="w-full resize-none border-2 border-border bg-background px-2.5 py-2 font-mono text-[14px] leading-relaxed text-foreground placeholder:text-muted/60 focus:border-primary focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!intentText.trim() || intentBusy}
+                              className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 self-end border-2 border-primary bg-primary px-3 font-display text-[10px] tracking-wide text-primary-foreground uppercase pixel-shadow-sm transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:pointer-events-none disabled:opacity-40"
+                            >
+                              {intentBusy ? 'Thinking…' : 'Tell Sage'}
+                              <ArrowRight className="size-3.5" aria-hidden="true" />
+                            </button>
+                            {intentError && (
+                              <p className="text-[12px] leading-relaxed text-destructive">{intentError}</p>
+                            )}
+                          </form>
+                          <p className="text-center font-display text-[8px] tracking-[0.14em] text-muted/80 uppercase">
+                            Or pick a domain
+                          </p>
+                          <div role="group" aria-label="Pick a domain" className="flex flex-col gap-2">
+                            {DOMAIN_OPTIONS.map((d) => (
+                              <Choice
+                                key={d.id}
+                                selected={intentDomain === d.id}
+                                hint={d.hint}
+                                onClick={() => setIntentDomain(d.id)}
+                              >
+                                <span className="font-display text-[11px] tracking-wide text-foreground uppercase">{d.name}</span>
+                                <span className="mt-1 block text-[13px] leading-relaxed text-muted">{d.desc}</span>
+                              </Choice>
+                            ))}
+                          </div>
+                        </>
+                      )}
+
+                      {intentDomain === 'language' && (
+                        <div role="group" aria-label="Pick a language" className="flex flex-col gap-2">
+                          <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                            Which language?
+                          </p>
+                          {LANGUAGE_OPTIONS.map((l) => (
+                            <Choice
+                              key={l.code}
+                              selected={chosenLanguage === l.code}
+                              onClick={() => pickLanguage(l.code, l.label)}
+                            >
+                              {l.label}
+                            </Choice>
+                          ))}
+                        </div>
+                      )}
+
+                      {intentDomain && intentDomain !== 'language' && (
+                        <div role="group" aria-label="Pick a topic" className="flex flex-col gap-2">
+                          <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                            What in {intentDomain.replace('_', ' ')}?
+                          </p>
+                          {(TOPIC_OPTIONS[intentDomain] ?? []).map((t) => (
+                            <Choice
+                              key={t.id}
+                              selected={chosenTopic === t.id}
+                              onClick={() => pickTopic(intentDomain, t.id, t.label)}
+                            >
+                              {t.label}
+                            </Choice>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -481,6 +841,7 @@ export function Onboarding({
                           selected={level === l}
                           onClick={() => {
                             setLevel(l)
+                            rememberAnswer(`My starting level is: ${l}.`)
                             next()
                           }}
                         >
@@ -492,12 +853,13 @@ export function Onboarding({
 
                   {beat === 'goal' && (
                     <div role="group" aria-label="A real situation you want to handle" className="flex flex-col gap-2">
-                      {meta.goals.map((g) => (
+                      {goalOptions.map((g) => (
                         <Choice
                           key={g}
                           selected={goal === g}
                           onClick={() => {
                             setGoal(g)
+                            rememberAnswer(`A real situation I want to handle: ${g}.`)
                             next()
                           }}
                         >
@@ -507,6 +869,9 @@ export function Onboarding({
                       <form
                         onSubmit={(e) => {
                           e.preventDefault()
+                          if (originalProblem.trim()) {
+                            rememberAnswer(`My real situation: ${originalProblem.trim()}.`)
+                          }
                           next()
                         }}
                         className="mt-1 flex flex-col gap-2 border-2 border-dashed border-border bg-background/70 p-3"

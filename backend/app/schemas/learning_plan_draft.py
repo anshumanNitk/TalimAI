@@ -98,7 +98,8 @@ class GymDraft(AppModel):
     objective_keys: list[str] = Field(default_factory=list)
     # Prerequisite gyms referenced by their ``order`` number.
     prerequisite_gym_orders: list[int] = Field(default_factory=list)
-    badge: BadgeDraft
+    # Optional: the Learning Designer synthesizes a badge when omitted.
+    badge: BadgeDraft | None = None
     map_position: dict[str, float] = Field(default_factory=dict)
     situations: list[SituationDraft] = Field(default_factory=list)
 

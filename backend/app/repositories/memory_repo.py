@@ -22,6 +22,33 @@ async def ensure_user(session: AsyncSession, user_id: str) -> None:
         await session.flush()
 
 
+# ---------------------------------------------------------------------------
+# Authentication (users)
+# ---------------------------------------------------------------------------
+
+
+async def get_user_by_email(session: AsyncSession, email: str) -> orm.User | None:
+    stmt = select(orm.User).where(orm.User.email == email.lower())
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def get_user(session: AsyncSession, user_id: str) -> orm.User | None:
+    return await session.get(orm.User, user_id)
+
+
+async def create_user(
+    session: AsyncSession, *, email: str, password_hash: str
+) -> orm.User:
+    user = orm.User(
+        id=str(__import__("uuid").uuid4()),
+        email=email.lower(),
+        password_hash=password_hash,
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
 async def save_user_profile(session: AsyncSession, persona: m.UserPersona) -> m.UserPersona:
     await ensure_user(session, persona.user_id)
     row = await session.get(orm.LearnerProfile, persona.user_id)
@@ -183,6 +210,28 @@ async def get_definition(
 ) -> tuple[str, dict] | None:
     row = await session.get(orm.LearningDefinition, definition_id)
     if row is None:
+        return None
+    return row.kind, row.data
+
+
+async def list_definitions(
+    session: AsyncSession, user_id: str, kind: str
+) -> list[dict]:
+    """Return all saved definitions of ``kind`` owned by ``user_id``."""
+    stmt = select(orm.LearningDefinition).where(
+        orm.LearningDefinition.user_id == user_id,
+        orm.LearningDefinition.kind == kind,
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return [r.data for r in rows]
+
+
+async def get_definition_for_user(
+    session: AsyncSession, user_id: str, definition_id: str
+) -> tuple[str, dict] | None:
+    """Return a definition only if it belongs to ``user_id``."""
+    row = await session.get(orm.LearningDefinition, definition_id)
+    if row is None or row.user_id != user_id:
         return None
     return row.kind, row.data
 

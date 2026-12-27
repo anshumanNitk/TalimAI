@@ -6,6 +6,8 @@
  * ever reach the browser.
  */
 
+import { wsBase } from '@/lib/api-config'
+
 export type VoiceState = 'idle' | 'listening' | 'transcribing' | 'speaking' | 'error'
 
 export interface Recorder {
@@ -51,13 +53,199 @@ export async function startRecording(): Promise<Recorder> {
 }
 
 /** Play a WAV/audio URL. Returns a stop function. */
-export function playAudio(url: string): () => void {
+export function playAudio(url: string, onEnded?: () => void): () => void {
   const audio = new Audio(url)
+  if (onEnded) audio.onended = onEnded
   void audio.play().catch(() => {
     /* autoplay may be blocked; caller can retry on user gesture */
   })
   return () => {
+    audio.onended = null
     audio.pause()
     audio.currentTime = 0
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Streaming TTS playback queue                                        */
+/* ------------------------------------------------------------------ */
+
+export interface StreamSpeakOptions {
+  text: string
+  languageCode?: string
+  /** Called when the first audio chunk starts playing. */
+  onPlaybackStart?: () => void
+  /** Called when all queued audio has finished playing. */
+  onDone?: () => void
+  /** Called if streaming fails (caller should fall back to complete-file TTS). */
+  onError?: (message: string) => void
+}
+
+export interface StreamSpeakHandle {
+  /** Stop playback immediately and clear pending chunks. */
+  stop: () => void
+}
+
+/**
+ * Stream Sage's speech from the backend WebSocket and play PCM chunks in order.
+ *
+ * The backend forwards raw PCM (linear16, 22050 Hz mono) from Bulbul. Chunks
+ * are queued and played back-to-back through a single AudioContext so they
+ * never overlap. No API key ever reaches the browser.
+ */
+export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
+  const { text, languageCode, onPlaybackStart, onDone, onError } = options
+  let stopped = false
+  let ws: WebSocket | null = null
+  let ctx: AudioContext | null = null
+  let nextStartTime = 0
+  let started = false
+  let pendingSources = 0
+  let finished = false
+  let doneTimer: ReturnType<typeof setTimeout> | null = null
+  let firstChunkTimer: ReturnType<typeof setTimeout> | null = null
+
+  const cleanup = () => {
+    if (doneTimer) clearTimeout(doneTimer)
+    if (firstChunkTimer) clearTimeout(firstChunkTimer)
+    try {
+      ws?.close()
+    } catch {
+      /* ignore */
+    }
+    ws = null
+    try {
+      void ctx?.close()
+    } catch {
+      /* ignore */
+    }
+    ctx = null
+  }
+
+  const finish = () => {
+    if (finished || stopped) return
+    finished = true
+    cleanup()
+    onDone?.()
+  }
+
+  /** Fail fast so the caller can fall back to complete-file TTS. */
+  const fail = (message: string) => {
+    if (stopped || started) return
+    stopped = true
+    cleanup()
+    onError?.(message)
+  }
+
+  const scheduleChunk = (base64: string) => {
+    if (stopped) return
+    if (!ctx) {
+      const Ctor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!Ctor) {
+        onError?.('AudioContext unavailable')
+        return
+      }
+      ctx = new Ctor()
+    }
+    // Browsers may start the context suspended until a user gesture.
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {
+        /* playback will start once the learner interacts */
+      })
+    }
+    const binary = atob(base64)
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    const samples = new Int16Array(bytes.buffer)
+    const buffer = ctx.createBuffer(1, samples.length, 22050)
+    const channel = buffer.getChannelData(0)
+    for (let i = 0; i < samples.length; i++) channel[i] = samples[i] / 32768
+
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.connect(ctx.destination)
+    const now = ctx.currentTime
+    const startAt = Math.max(now, nextStartTime)
+    nextStartTime = startAt + buffer.duration
+    pendingSources += 1
+    source.onended = () => {
+      pendingSources -= 1
+      if (pendingSources <= 0 && finished) finish()
+    }
+    source.start(startAt)
+    if (!started) {
+      started = true
+      onPlaybackStart?.()
+    }
+  }
+
+  try {
+    ws = new WebSocket(`${wsBase()}/api/voice/stream`)
+  } catch {
+    onError?.('Could not open voice stream')
+    return { stop: () => {} }
+  }
+
+  ws.onopen = () => {
+    ws?.send(
+      JSON.stringify({
+        type: 'start',
+        text,
+        language_code: languageCode,
+        end: true,
+      }),
+    )
+    // If no audio arrives quickly, fall back rather than hanging silently.
+    firstChunkTimer = setTimeout(() => {
+      if (!started) fail('Voice stream timed out')
+    }, 8000)
+  }
+
+  ws.onmessage = (event) => {
+    if (stopped) return
+    let msg: { type?: string; data?: string; message?: string }
+    try {
+      msg = JSON.parse(event.data)
+    } catch {
+      return
+    }
+    if (msg.type === 'audio' && msg.data) {
+      if (firstChunkTimer) {
+        clearTimeout(firstChunkTimer)
+        firstChunkTimer = null
+      }
+      scheduleChunk(msg.data)
+    } else if (msg.type === 'done') {
+      finished = true
+      // Wait for queued audio to drain before signalling completion.
+      if (pendingSources <= 0) {
+        finish()
+      } else {
+        doneTimer = setTimeout(() => finish(), 15000)
+      }
+    } else if (msg.type === 'error') {
+      fail(msg.message ?? 'Streaming TTS failed')
+    }
+  }
+
+  ws.onerror = () => {
+    fail('Voice stream connection failed')
+  }
+
+  ws.onclose = () => {
+    if (!stopped && !finished && pendingSources <= 0) {
+      // Closed without a done frame — treat as completion if audio played.
+      if (started) finish()
+      else fail('Voice stream closed before audio')
+    }
+  }
+
+  return {
+    stop: () => {
+      stopped = true
+      cleanup()
+    },
   }
 }

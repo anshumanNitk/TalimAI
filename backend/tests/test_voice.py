@@ -49,11 +49,21 @@ def test_artifact_path_blocks_traversal(tmp_path):
     assert svc.artifact_path("not-a-ref") is None
 
 
+def _auth_headers(user_id: str) -> dict[str, str]:
+    from app.services.auth_service import get_auth_service
+
+    return {"Authorization": f"Bearer {get_auth_service().create_token(user_id)}"}
+
+
 @pytest.mark.asyncio
 async def test_voice_speak_endpoint_requires_text():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as c:
-        r = await c.post("/api/voice/speak", json={"text": "   "})
+        r = await c.post(
+            "/api/voice/speak",
+            json={"text": "   "},
+            headers=_auth_headers("voice-user"),
+        )
         assert r.status_code == 400
 
 

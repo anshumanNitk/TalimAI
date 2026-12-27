@@ -74,6 +74,9 @@ def _system_prompt(inp: LearningDesignerInput) -> str:
         "as JSON matching the provided schema.\n"
         "Rules:\n"
         "- Use short slug keys for objectives and subtopics (e.g. 'obj_graph', 'sub_1').\n"
+        "- EVERY subtopic MUST reference at least one objective key in objective_keys. "
+        "Create the objectives list first, then reference those keys from subtopics, "
+        "assessments, gyms and situations.\n"
         "- Situations are nested inside gyms; each situation carries its own assessment. "
         "Do not invent cross-reference keys for gyms, situations or assessments.\n"
         "- Academy assessments (stage='academy') test understanding of taught concepts. "
@@ -150,6 +153,15 @@ class LearningDesigner:
             resolved_obj_ids = _resolve_objectives(
                 s.objective_keys, f"subtopic '{s.key}'"
             )
+            # Fallback: if the model omitted objective keys for a subtopic,
+            # synthesize one from the subtopic description so mastery tracking
+            # and the Curriculum screen always have an objective to show.
+            if not resolved_obj_ids:
+                fallback_obj = m.LearningObjective(
+                    description=s.description or f"Understand {s.name}"
+                )
+                objectives.append(fallback_obj)
+                resolved_obj_ids = [fallback_obj.id]
             sub = m.SubTopic(
                 name=s.name,
                 description=s.description,
@@ -291,11 +303,18 @@ class LearningDesigner:
         for g in draft.gyms:
             if g.order in gym_id_by_order:
                 raise LearningDesignerError(f"Duplicate gym order: {g.order}")
-            badge = m.BadgeDefinition(
-                name=g.badge.name,
-                description=g.badge.description,
-                image_id=g.badge.image_id,
-            )
+            # Synthesize a badge when the model omitted it.
+            if g.badge is not None:
+                badge = m.BadgeDefinition(
+                    name=g.badge.name,
+                    description=g.badge.description,
+                    image_id=g.badge.image_id,
+                )
+            else:
+                badge = m.BadgeDefinition(
+                    name=f"{g.title} badge",
+                    description=f"Cleared {g.title}",
+                )
             badges.append(badge)
 
             gym = m.GymDefinition(

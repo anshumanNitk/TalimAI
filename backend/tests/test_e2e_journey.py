@@ -173,7 +173,8 @@ async def test_full_journey(client: AsyncClient, monkeypatch):
     _stub_plan(monkeypatch)
     _stub_teacher(monkeypatch)
     _stub_evaluator(monkeypatch, verdict="pass", percentage=80.0)
-    headers = {"X-User-Id": "u1"}
+    from app.services.auth_service import get_auth_service as _gas
+    headers = {"Authorization": "Bearer " + _gas().create_token("u1")}
 
     # 1. Onboarding saved and reloaded
     r = await client.post(
@@ -328,6 +329,86 @@ async def test_full_journey(client: AsyncClient, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_dynamic_curriculum_and_gym_journey(client: AsyncClient, monkeypatch):
+    """The Curriculum and Gym screens read backend-generated data end to end."""
+    _stub_plan(monkeypatch)
+    _stub_teacher(monkeypatch)
+    _stub_evaluator(monkeypatch, verdict="pass", percentage=80.0)
+    from app.services.auth_service import get_auth_service as _gas
+
+    headers = {"Authorization": "Bearer " + _gas().create_token("u1")}
+
+    # Before a plan exists, both screens report empty (no demo fallback).
+    r = await client.get("/api/curriculum", headers=headers)
+    assert r.json()["curriculum"] is None
+    assert r.json()["modules"] == []
+    r = await client.get("/api/gyms", headers=headers)
+    assert r.json()["gyms"] == []
+
+    # Generate the plan.
+    r = await client.post(
+        "/api/plan",
+        json={"domain": "mathematics", "topic": "quadratics", "goal": "read graphs"},
+        headers=headers,
+    )
+    assert r.status_code == 200
+
+    # Curriculum screen shows backend modules, subtopics and objectives.
+    r = await client.get("/api/curriculum", headers=headers)
+    body = r.json()
+    assert body["curriculum"] is not None
+    assert len(body["modules"]) == 1
+    mod = body["modules"][0]
+    assert mod["name"] == "M1"
+    assert mod["subtopics"][0]["name"] == "Graphs"
+    assert mod["subtopics"][0]["objectives"][0]["description"] == "Read a quadratic graph"
+    assert mod["status"] == "not_started"
+
+    # Gym Village shows the backend Gym count (2), situations and prerequisites.
+    r = await client.get("/api/gyms", headers=headers)
+    gyms_body = r.json()
+    assert len(gyms_body["gyms"]) == 2
+    assert gyms_body["gyms"][0]["title"] == "Gym 1"
+    assert gyms_body["gyms"][1]["prerequisite_gym_ids"] == [gyms_body["gyms"][0]["id"]]
+    assert gyms_body["gyms"][0]["situations"][0]["title"] == "Sit 1"
+    assert gyms_body["championship"] is not None
+    assert gyms_body["championship"]["situation"]["title"] == "Championship sit"
+
+    # Completing an Academy module updates mastery but never awards a Gym badge.
+    r = await client.post(
+        f"/api/curriculum/modules/{mod['id']}/complete",
+        json={"score": 0.9},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    r = await client.get("/api/curriculum", headers=headers)
+    assert r.json()["modules"][0]["status"] == "completed"
+    r = await client.get("/api/gyms", headers=headers)
+    assert r.json()["badges"] == []
+    assert r.json()["gyms"][0]["progress"]["badge_awarded"] is False
+
+    # Clearing a Gym awards its badge and persists across a refresh.
+    gym_id = gyms_body["gyms"][0]["id"]
+    r = await client.post(
+        "/api/attempts",
+        json={"assessment_id": "gym-1", "stage": "gym", "gym_id": gym_id},
+        headers=headers,
+    )
+    attempt_id = r.json()["attempt_id"]
+    await client.post(
+        f"/api/attempts/{attempt_id}/submit",
+        json={"answers": [{"assessment_item_id": "i1", "response_type": "text", "text_response": "done"}]},
+        headers=headers,
+    )
+    r = await client.get("/api/gyms", headers=headers)
+    refreshed = r.json()
+    cleared = next(g for g in refreshed["gyms"] if g["id"] == gym_id)
+    assert cleared["cleared"] is True
+    assert cleared["progress"]["badge_awarded"] is True
+    assert len(refreshed["badges"]) == 1
+
+
+@pytest.mark.asyncio
 async def test_failure_handling_does_not_corrupt_state(client: AsyncClient, monkeypatch):
     """A failing agent returns a useful error without corrupting learner state."""
     _stub_plan(monkeypatch)
@@ -336,7 +417,8 @@ async def test_failure_handling_does_not_corrupt_state(client: AsyncClient, monk
         raise RuntimeError("model unavailable")
 
     monkeypatch.setattr(Teacher, "respond", failing_teacher)
-    headers = {"X-User-Id": "u1"}
+    from app.services.auth_service import get_auth_service as _gas
+    headers = {"Authorization": "Bearer " + _gas().create_token("u1")}
 
     await client.post(
         "/api/onboarding",

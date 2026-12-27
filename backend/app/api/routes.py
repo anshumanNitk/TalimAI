@@ -6,22 +6,42 @@ never from a model-chosen id. Sarvam credentials stay on the server.
 
 from __future__ import annotations
 
-from typing import Any
+import asyncio
+import logging
+from typing import Any, AsyncIterator
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user_id
 from app.agents.teacher import Teacher
+from app.core.config import get_settings
 from app.db.session import SessionLocal, get_db
 from app.graph.workflow import run_event
 from app.repositories import memory_repo as repo
 from app.schemas import memory as m
 from app.schemas.api_requests import OnboardingProfileRequest
+from app.services.auth_service import get_auth_service, hash_password, verify_password
+from app.services.curriculum_view import build_curriculum_view, build_gyms_view
 from app.services.progression_service import ProgressionService
+from app.services.prism_service import get_prism_service
+from app.services.translate_service import get_translate_service
+from app.services.tts_stream_service import get_tts_stream_service
 from app.services.voice_service import VoiceService, get_voice_service
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["talim"])
 
@@ -87,6 +107,91 @@ class AttemptSubmitBody(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Authentication
+# ---------------------------------------------------------------------------
+
+
+class RegisterBody(BaseModel):
+    email: str
+    password: str = Field(min_length=6)
+
+
+class LoginBody(BaseModel):
+    email: str
+    password: str
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    settings = get_settings()
+    response.set_cookie(
+        key=settings.auth_cookie_name,
+        value=token,
+        httponly=True,
+        secure=settings.auth_cookie_secure,
+        samesite=settings.auth_cookie_samesite,  # type: ignore[arg-type]
+        max_age=settings.auth_token_ttl_seconds,
+        path="/",
+    )
+
+
+@router.post("/auth/register")
+async def register(
+    body: RegisterBody,
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """Create an account and start a session."""
+    email = body.email.strip().lower()
+    if "@" not in email:
+        raise HTTPException(status_code=400, detail="Invalid email.")
+    if await repo.get_user_by_email(db, email) is not None:
+        raise HTTPException(status_code=409, detail="Email already registered.")
+    user = await repo.create_user(
+        db, email=email, password_hash=hash_password(body.password)
+    )
+    await db.commit()
+    token = get_auth_service().create_token(user.id)
+    resp = JSONResponse({"user_id": user.id, "email": user.email})
+    _set_session_cookie(resp, token)
+    return resp
+
+
+@router.post("/auth/login")
+async def login(
+    body: LoginBody,
+    db: AsyncSession = Depends(get_db),
+) -> JSONResponse:
+    """Authenticate and start a session."""
+    user = await repo.get_user_by_email(db, body.email.strip().lower())
+    if user is None or not user.password_hash or not verify_password(
+        body.password, user.password_hash
+    ):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token = get_auth_service().create_token(user.id)
+    resp = JSONResponse({"user_id": user.id, "email": user.email})
+    _set_session_cookie(resp, token)
+    return resp
+
+
+@router.post("/auth/logout")
+async def logout() -> JSONResponse:
+    """Clear the session cookie."""
+    settings = get_settings()
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(settings.auth_cookie_name, path="/")
+    return resp
+
+
+@router.get("/auth/me")
+async def me(
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the authenticated user."""
+    user = await repo.get_user(db, user_id)
+    return {"user_id": user_id, "email": user.email if user else None}
+
+
+# ---------------------------------------------------------------------------
 # Onboarding / profile
 # ---------------------------------------------------------------------------
 
@@ -99,6 +204,11 @@ async def save_onboarding(
 ) -> dict[str, Any]:
     """Save the onboarding profile and (if provided) the original problem."""
     domain, topic = _TRACK_MAP.get(body.track, ("language", body.track))
+    # Dynamic selections from onboarding override the track defaults.
+    if body.domain:
+        domain = body.domain
+    if body.topic:
+        topic = body.topic
     persona = m.UserPersona(
         user_id=user_id,
         name=body.name,
@@ -148,6 +258,54 @@ async def get_profile(
 
 
 # ---------------------------------------------------------------------------
+# Onboarding intent (Sarvam Prism)
+# ---------------------------------------------------------------------------
+
+
+class IntentBody(BaseModel):
+    text: str
+
+
+@router.post("/onboarding/intent")
+async def onboarding_intent(
+    body: IntentBody,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Classify the learner's free-form goal into a domain + language (Sarvam Prism)."""
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="Empty text.")
+    try:
+        result = get_prism_service().classify_intent(body.text)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Intent classification failed: {exc}") from exc
+    return result
+
+
+class TranslateBody(BaseModel):
+    text: str
+    source_language_code: str = "en-IN"
+    target_language_code: str = "hi-IN"
+
+
+@router.post("/translate")
+async def translate_text(
+    body: TranslateBody,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Translate short text with Sarvam Translate (Mayura)."""
+    if not body.text.strip():
+        raise HTTPException(status_code=400, detail="Empty text.")
+    try:
+        return get_translate_service().translate(
+            body.text,
+            source_language_code=body.source_language_code,
+            target_language_code=body.target_language_code,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Translation failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
 # Learning plan
 # ---------------------------------------------------------------------------
 
@@ -184,6 +342,186 @@ async def get_plan(
 ) -> dict[str, Any]:
     curriculum = await repo.get_latest_curriculum_for_user(db, user_id)
     return {"curriculum": curriculum.model_dump(mode="json") if curriculum else None}
+
+
+# ---------------------------------------------------------------------------
+# Curriculum view (backend-generated curriculum for the Curriculum screen)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/curriculum")
+async def get_curriculum_view(
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the learner's active curriculum with subtopics, objectives and mastery.
+
+    When no curriculum exists yet, ``curriculum`` is ``None`` and ``modules`` is
+    empty — the frontend shows a "being prepared" state instead of demo data.
+    """
+    curriculum = await repo.get_latest_curriculum_for_user(db, user_id)
+    if curriculum is None:
+        return {
+            "curriculum": None,
+            "modules": [],
+            "assessments": [],
+            "progress": {"completed_modules": [], "in_progress_modules": [], "mastery": []},
+        }
+
+    mastery = await repo.list_mastery(db, user_id)
+    assessments: dict[str, m.Assessment] = {}
+    for aid in curriculum.assessment_ids:
+        definition = await repo.get_definition_for_user(db, user_id, aid)
+        if definition and definition[0] == "assessment":
+            assessments[aid] = m.Assessment.model_validate(definition[1])
+
+    return build_curriculum_view(curriculum, mastery, assessments)
+
+
+class ModuleCompleteBody(BaseModel):
+    score: float | None = None
+
+
+@router.post("/curriculum/modules/{module_id}/complete")
+async def complete_module(
+    module_id: str,
+    body: ModuleCompleteBody | None = None,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Record Academy module completion in mastery progress.
+
+    Updates only objective mastery for the module's subtopics. It never touches
+    Gym progress or badge awards — Academy and Gym progression stay separate.
+    """
+    curriculum = await repo.get_latest_curriculum_for_user(db, user_id)
+    if curriculum is None:
+        raise HTTPException(status_code=404, detail="No curriculum found.")
+    module = next((mod for mod in curriculum.modules if mod.id == module_id), None)
+    if module is None:
+        raise HTTPException(status_code=404, detail="Module not found.")
+
+    subtopics_by_id = {s.id: s for s in curriculum.subtopics}
+    existing = {
+        mp.learning_objective_id: mp for mp in await repo.list_mastery(db, user_id)
+    }
+    score = body.score if body and body.score is not None else 1.0
+    score = max(0.0, min(1.0, score))
+
+    updated: list[str] = []
+    for sid in module.subtopic_ids:
+        sub = subtopics_by_id.get(sid)
+        if sub is None:
+            continue
+        for obj in sub.learning_objectives:
+            mp = existing.get(obj.id)
+            if mp is None:
+                mp = m.MasteryProgress(
+                    user_id=user_id,
+                    learning_objective_id=obj.id,
+                    subtopic_id=sub.id,
+                )
+            mp.attempt_count += 1
+            mp.mastery_score = round(max(mp.mastery_score, score), 4)
+            if mp.mastery_score >= 0.8:
+                mp.status = "mastered"
+                mp.independent_passes += 1
+            elif mp.mastery_score >= 0.5:
+                mp.status = "developing"
+            else:
+                mp.status = "learning"
+            mp.subtopic_id = sub.id
+            await repo.upsert_mastery(db, mp)
+            updated.append(obj.id)
+
+    await repo.save_learning_event(
+        db,
+        m.LearningEvent(
+            user_id=user_id,
+            event_type="module_completed",
+            module_id=module_id,
+            details={"objectives": updated, "score": score},
+        ),
+    )
+    await db.commit()
+    return {"ok": True, "module_id": module_id, "objectives_updated": updated}
+
+
+# ---------------------------------------------------------------------------
+# Gym Village view (backend-generated Gym definitions + situations)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/gyms")
+async def get_gyms_view(
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Return the learner's Gym definitions, situations, progress and badges.
+
+    The number of Gyms comes from the saved curriculum — never from local demo
+    data. The Championship is returned separately from ordinary Gyms.
+    """
+    curriculum = await repo.get_latest_curriculum_for_user(db, user_id)
+    if curriculum is None:
+        return {"gyms": [], "badges": [], "championship": None}
+
+    gyms: list[m.GymDefinition] = []
+    for gid in curriculum.gym_ids:
+        definition = await repo.get_definition_for_user(db, user_id, gid)
+        if definition and definition[0] == "gym":
+            gyms.append(m.GymDefinition.model_validate(definition[1]))
+
+    situations: dict[str, m.Situation] = {}
+    assessments: dict[str, m.Assessment] = {}
+    badges: dict[str, m.BadgeDefinition] = {}
+    for gym in gyms:
+        for sid in gym.situation_ids:
+            definition = await repo.get_definition_for_user(db, user_id, sid)
+            if definition and definition[0] == "situation":
+                sit = m.Situation.model_validate(definition[1])
+                situations[sid] = sit
+                asmt_def = await repo.get_definition_for_user(
+                    db, user_id, sit.assessment_id
+                )
+                if asmt_def and asmt_def[0] == "assessment":
+                    assessments[sit.assessment_id] = m.Assessment.model_validate(
+                        asmt_def[1]
+                    )
+        badge_def = await repo.get_definition_for_user(db, user_id, gym.badge_id)
+        if badge_def and badge_def[0] == "badge":
+            badges[gym.badge_id] = m.BadgeDefinition.model_validate(badge_def[1])
+
+    progress = await repo.list_gym_progress(db, user_id)
+    badge_awards = await repo.list_badges(db, user_id)
+    championship = await repo.get_championship(db, user_id)
+
+    championship_situation: m.Situation | None = None
+    championship_assessment: m.Assessment | None = None
+    if championship is not None and championship.challenge_situation_id:
+        sit_def = await repo.get_definition_for_user(
+            db, user_id, championship.challenge_situation_id
+        )
+        if sit_def and sit_def[0] == "situation":
+            championship_situation = m.Situation.model_validate(sit_def[1])
+        if championship.assessment_id:
+            asmt_def = await repo.get_definition_for_user(
+                db, user_id, championship.assessment_id
+            )
+            if asmt_def and asmt_def[0] == "assessment":
+                championship_assessment = m.Assessment.model_validate(asmt_def[1])
+
+    return build_gyms_view(
+        gyms,
+        situations,
+        assessments,
+        badges,
+        progress,
+        badge_awards,
+        championship,
+        championship_situation,
+        championship_assessment,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +760,27 @@ async def voice_transcribe(
     return result
 
 
+@router.post("/voice/dictate")
+async def voice_dictate(
+    file: UploadFile = File(...),
+    language_code: str | None = None,
+    user_id: str = Depends(get_current_user_id),
+) -> dict[str, Any]:
+    """Transcribe + clean up a short recording with Sarvam Dictate."""
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Empty audio upload.")
+    svc = get_voice_service()
+    try:
+        return svc.dictate(
+            audio_bytes,
+            language_code=language_code,
+            filename=file.filename or "audio.wav",
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"Dictation failed: {exc}") from exc
+
+
 @router.post("/voice/speak")
 async def voice_speak(
     body: TTSBody,
@@ -450,3 +809,159 @@ async def voice_audio(artifact_id: str) -> Response:
     if path is None:
         raise HTTPException(status_code=404, detail="Audio not found.")
     return Response(content=path.read_bytes(), media_type="audio/wav")
+
+
+# ---------------------------------------------------------------------------
+# Streaming voice (Bulbul WebSocket → browser WebSocket)
+# ---------------------------------------------------------------------------
+
+
+@router.websocket("/voice/stream")
+async def voice_stream(websocket: WebSocket) -> None:
+    """Stream Sage's speech to the browser as PCM chunks.
+
+    Protocol (JSON text frames):
+      client → {"type": "start", "text": "...", "language_code": "en-IN"}
+      client → {"type": "text", "text": "..."}   (optional incremental text)
+      client → {"type": "end"}                   (flush remaining text)
+      server → {"type": "audio", "data": "<base64 pcm>", "content_type": "audio/pcm"}
+      server → {"type": "done", "chunks": n, "first_chunk_ms": ms, "total_ms": ms}
+      server → {"type": "error", "message": "..."}
+
+    The Sarvam API key stays on the server. On failure the server sends an
+    ``error`` frame so the client can fall back to complete-file TTS.
+    """
+    await websocket.accept()
+    settings = get_settings()
+    if not settings.tts_stream_enabled:
+        await websocket.send_json(
+            {"type": "error", "message": "Streaming TTS is disabled."}
+        )
+        await websocket.close()
+        return
+
+    text_queue: asyncio.Queue[str | None] = asyncio.Queue()
+    language_code: str | None = None
+    speaker: str | None = None
+
+    async def text_iter() -> AsyncIterator[str]:
+        while True:
+            item = await text_queue.get()
+            if item is None:
+                return
+            yield item
+
+    async def pump() -> None:
+        """Forward Bulbul audio chunks to the browser as they arrive."""
+        try:
+            async for event in get_tts_stream_service().stream(
+                text_iter(), language_code=language_code, speaker=speaker
+            ):
+                await websocket.send_json(event)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("voice_stream_failed error=%s", exc)
+            try:
+                await websocket.send_json(
+                    {"type": "error", "message": f"Streaming TTS failed: {exc}"}
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    pump_task: asyncio.Task | None = None
+    try:
+        while True:
+            message = await websocket.receive_json()
+            mtype = message.get("type")
+            if mtype == "start":
+                language_code = message.get("language_code")
+                speaker = message.get("speaker")
+                text = (message.get("text") or "").strip()
+                pump_task = asyncio.create_task(pump())
+                if text:
+                    await text_queue.put(text)
+                if message.get("end", True):
+                    await text_queue.put(None)
+            elif mtype == "text":
+                text = (message.get("text") or "").strip()
+                if text:
+                    await text_queue.put(text)
+            elif mtype == "end":
+                await text_queue.put(None)
+            elif mtype == "cancel":
+                break
+    except WebSocketDisconnect:
+        logger.info("voice_stream_client_disconnected")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("voice_stream_receive_failed error=%s", exc)
+    finally:
+        if pump_task is not None:
+            pump_task.cancel()
+            await asyncio.gather(pump_task, return_exceptions=True)
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+# ---------------------------------------------------------------------------
+# Lesson notes (Sarvam Dictate)
+# ---------------------------------------------------------------------------
+
+
+class LessonNoteBody(BaseModel):
+    session_id: str
+    module_id: str | None = None
+    module_name: str | None = None
+    lesson_title: str | None = None
+    # The full lesson conversation: Sage's lines + the learner's questions.
+    transcript: list[dict[str, Any]] = Field(default_factory=list)
+    language_code: str | None = None
+
+
+@router.post("/lesson/notes")
+async def lesson_notes(
+    body: LessonNoteBody,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Save the full lesson conversation as study notes.
+
+    The transcript (Sage's lines + the learner's questions and dictated notes)
+    is rendered to readable text and persisted so it survives a refresh.
+    """
+    lines: list[str] = []
+    for entry in body.transcript:
+        role = str(entry.get("role", "sage")).strip().lower()
+        text = str(entry.get("text", "")).strip()
+        if not text:
+            continue
+        speaker = "Sage" if role in ("sage", "teacher", "assistant") else "Learner"
+        lines.append(f"{speaker}: {text}")
+    if not lines:
+        raise HTTPException(status_code=400, detail="Empty transcript.")
+
+    notes = "\n".join(lines)
+
+    # Persist the notes as a learning event so they survive a refresh.
+    await repo.save_learning_event(
+        db,
+        m.LearningEvent(
+            user_id=user_id,
+            event_type="module_completed",
+            module_id=body.module_id,
+            details={
+                "kind": "lesson_notes",
+                "session_id": body.session_id,
+                "module_name": body.module_name,
+                "lesson_title": body.lesson_title,
+                "notes": notes,
+            },
+        ),
+    )
+    await db.commit()
+    return {
+        "notes": notes,
+        "session_id": body.session_id,
+        "module_id": body.module_id,
+        "lesson_title": body.lesson_title,
+    }

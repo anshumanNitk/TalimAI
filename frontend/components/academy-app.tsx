@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Check } from 'lucide-react'
+import { ArrowLeft, Check, RotateCcw } from 'lucide-react'
+import { Panel, PixelButton, SageFace } from '@/components/kit'
 import { DEFAULT_PROFILE, GYM_ROUNDS, INITIAL_DONE_MODULES, MODULE_TEST_XP, PS_ROUNDS, type Profile, type TrackId } from '@/lib/academy-data'
 import { GYM_WORLDS, type WorldId } from '@/lib/gym-worlds'
 import { Onboarding } from '@/components/onboarding'
@@ -11,22 +12,12 @@ import { GymMap } from '@/components/gym-map'
 import { GymRoundView } from '@/components/gym-round'
 import { MathsActivity } from '@/components/maths-activity'
 import { CodingActivity } from '@/components/coding-activity'
-import { MathsStudio } from '@/components/maths-studio'
-import { CodingStudio } from '@/components/coding-studio'
-import { SubjectClassroom } from '@/components/subject-classroom'
-import { CODING_LESSON, MATHS_LESSON } from '@/lib/subject-lessons'
-import { api } from '@/lib/api'
+import { GymSituationView } from '@/components/gym-situation'
+import { api, type CurriculumModule, type GymsResponse } from '@/lib/api'
+import { buildBackendWorld, clearedGymIds } from '@/lib/gym-adapter'
+import { LANGUAGES, getStoredLanguage } from '@/lib/language'
 
-type Screen =
-  | 'onboarding'
-  | 'curriculum'
-  | 'classroom'
-  | 'map'
-  | 'gym'
-  | 'maths'
-  | 'mathsStudio'
-  | 'coding'
-  | 'codingStudio'
+type Screen = 'onboarding' | 'generating' | 'curriculum' | 'classroom' | 'map' | 'gym'
 
 export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [screen, setScreen] = useState<Screen>('onboarding')
@@ -39,9 +30,14 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [xp, setXp] = useState(320)
   const [notice, setNotice] = useState<string | null>(null)
   const [planBusy, setPlanBusy] = useState(false)
-  const [backendModules, setBackendModules] = useState<
-    { id: string; name: string; description: string; order: number }[]
-  >([])
+  const [backendModules, setBackendModules] = useState<CurriculumModule[]>([])
+  const [curriculumLoading, setCurriculumLoading] = useState(true)
+  const [curriculumError, setCurriculumError] = useState<string | null>(null)
+  const [curriculumTopic, setCurriculumTopic] = useState<string | undefined>(undefined)
+  const [curriculumGoal, setCurriculumGoal] = useState<string | undefined>(undefined)
+  const [gymsData, setGymsData] = useState<GymsResponse | null>(null)
+  const [gymsLoading, setGymsLoading] = useState(false)
+  const [gymsError, setGymsError] = useState<string | null>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
@@ -59,15 +55,14 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   function finishOnboarding(next: Profile) {
     setProfile(next)
     setSwitchingTrack(false)
-    setScreen(
-      next.track === 'kannada'
-        ? 'curriculum'
-        : next.track === 'maths'
-          ? 'maths'
-          : next.track === 'coding'
-            ? 'coding'
-            : 'curriculum',
-    )
+    // Clear any previous curriculum so the learner never sees old modules.
+    setBackendModules([])
+    setCurriculumTopic(undefined)
+    setCurriculumGoal(undefined)
+    setGymsData(null)
+    // Show the "generating modules" screen while Sage builds the new plan.
+    setScreen('generating')
+    void generatePlan(next)
   }
 
   function openTrackPicker() {
@@ -76,55 +71,86 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   }
 
   async function loadBackendCurriculum() {
+    setCurriculumLoading(true)
+    setCurriculumError(null)
     try {
-      const res = await api.getPlan()
-      const curriculum = res.curriculum as
-        | { modules?: { id: string; name: string; description: string; order: number }[] }
-        | null
-      if (curriculum?.modules?.length) {
-        setBackendModules(
-          [...curriculum.modules].sort((a, b) => a.order - b.order),
-        )
+      const res = await api.getCurriculum()
+      if (res.curriculum && res.modules.length) {
+        setBackendModules([...res.modules].sort((a, b) => a.order - b.order))
+        setCurriculumTopic(res.curriculum.topic)
+        setCurriculumGoal(res.curriculum.goal)
+      } else {
+        setBackendModules([])
+        setCurriculumTopic(undefined)
+        setCurriculumGoal(undefined)
       }
-    } catch {
-      /* backend offline — keep local demo modules */
+    } catch (err) {
+      setBackendModules([])
+      setCurriculumError(err instanceof Error ? err.message : 'Could not load curriculum.')
+    } finally {
+      setCurriculumLoading(false)
+    }
+  }
+
+  async function loadGyms() {
+    setGymsLoading(true)
+    setGymsError(null)
+    try {
+      const res = await api.getGyms()
+      setGymsData(res)
+    } catch (err) {
+      setGymsData(null)
+      setGymsError(err instanceof Error ? err.message : 'Could not load Gyms.')
+    } finally {
+      setGymsLoading(false)
     }
   }
 
   useEffect(() => {
     void loadBackendCurriculum()
+    void loadGyms()
   }, [])
 
-  async function generatePlan() {
+  async function generatePlan(profileOverride?: Profile) {
     if (planBusy) return
     setPlanBusy(true)
+    const activeProfile = profileOverride ?? profile
     try {
       const domain =
-        profile.track === 'maths'
+        activeProfile.track === 'maths'
           ? 'mathematics'
-          : profile.track === 'coding'
+          : activeProfile.track === 'coding'
             ? 'coding'
-            : profile.track === 'public_speaking'
+            : activeProfile.track === 'public_speaking'
               ? 'public_speaking'
               : 'language'
+      // For the language track, use the learner's chosen language (not a
+      // hardcoded 'kannada') so the curriculum matches what they asked for.
+      const langCode = getStoredLanguage()
+      const langName =
+        LANGUAGES.find((l) => l.code === langCode)?.label?.toLowerCase() ?? 'kannada'
       const topic =
-        profile.track === 'kannada'
-          ? 'kannada'
-          : profile.track === 'maths'
+        activeProfile.track === 'kannada'
+          ? langName
+          : activeProfile.track === 'maths'
             ? 'mathematics'
-            : profile.track
+            : activeProfile.track
       const res = await api.createPlan({
         domain,
         topic,
-        goal: profile.goal,
-        original_problem_description: profile.goal,
+        goal: activeProfile.goal,
+        original_problem_description: activeProfile.goal,
       })
       const modules = typeof res.modules === 'number' ? res.modules : 0
       const gyms = typeof res.gyms === 'number' ? res.gyms : 0
       flashNotice(`Learning plan ready · ${modules} modules · ${gyms} gyms`)
-      await loadBackendCurriculum()
+      await Promise.all([loadBackendCurriculum(), loadGyms()])
+      // Move from the generating screen to the new curriculum.
+      setScreen('curriculum')
     } catch {
       flashNotice('Could not generate plan — is the backend running?')
+      // Leave the generating screen so the learner can retry.
+      setScreen('curriculum')
     } finally {
       setPlanBusy(false)
     }
@@ -139,6 +165,16 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
     setDoneModules((prev) => (prev.includes('m04') ? prev : [...prev, 'm04']))
     setXp((value) => value + MODULE_TEST_XP)
     flashNotice(`Module 04 cleared · +${MODULE_TEST_XP} XP`)
+    // Persist Academy completion in the backend (mastery only — never Gym badges).
+    const currentModule = backendModules.find((m) => m.status !== 'completed')
+    if (currentModule) {
+      void api
+        .completeModule(currentModule.id, 0.9)
+        .then(() => loadBackendCurriculum())
+        .catch(() => {
+          /* backend offline — local state still reflects completion */
+        })
+    }
     setScreen('curriculum')
   }
 
@@ -149,9 +185,8 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   }
 
   function leaveMap() {
-    if (mapWorld === 'maths') setScreen('mathsStudio')
-    else if (mapWorld === 'coding') setScreen('codingStudio')
-    else setScreen('curriculum')
+    // All tracks return to the dynamic Curriculum screen.
+    setScreen('curriculum')
   }
 
   function openGymWorldForTrack() {
@@ -180,6 +215,27 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const activeRound = activeGymId ? GYM_WORLDS[mapWorld].rounds[activeGymId] : undefined
   const clearedGyms = cleared[mapWorld]
 
+  // Backend-generated Gym world for the learner's track. When the backend has
+  // Gym definitions they are the source of truth; local demo worlds are only
+  // used when explicitly in demo mode.
+  const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === 'true'
+  const backendWorld = buildBackendWorld(gymsData, mapWorld, {
+    name: GYM_WORLDS[mapWorld].name,
+    tag: GYM_WORLDS[mapWorld].tag,
+    backLabel: GYM_WORLDS[mapWorld].backLabel,
+    seed: GYM_WORLDS[mapWorld].seed,
+    hint: GYM_WORLDS[mapWorld].hint,
+  })
+  const activeWorld = backendWorld ?? (demoMode ? GYM_WORLDS[mapWorld] : null)
+  const activeBackendGym = activeGymId
+    ? gymsData?.gyms.find((g) => g.id === activeGymId) ?? null
+    : null
+  const activeClearedGyms = backendWorld ? clearedGymIds(gymsData) : cleared[mapWorld]
+
+  // The learner's current module (first not-completed backend module).
+  const activeModule =
+    backendModules.find((m) => m.status !== 'completed') ?? backendModules[0] ?? null
+
   return (
     <>
       {screen === 'onboarding' && (
@@ -192,6 +248,34 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
         />
       )}
 
+      {screen === 'generating' && (
+        <div className="flex h-dvh flex-col items-center justify-center gap-5 bg-background bg-dither px-4">
+          <div className="flex items-center gap-3">
+            <SageFace size="md" />
+            <div>
+              <p className="font-display text-[11px] tracking-[0.14em] text-primary uppercase">
+                Sage is shaping your modules
+              </p>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-muted">
+                Building your curriculum, objectives and Gyms for {profile.goal || 'your goal'}…
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-2" aria-hidden="true">
+            {[0, 1, 2, 3].map((i) => (
+              <span
+                key={i}
+                className="size-2 animate-blink bg-primary"
+                style={{ animationDelay: `${i * 160}ms` }}
+              />
+            ))}
+          </div>
+          <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+            This takes a few seconds
+          </p>
+        </div>
+      )}
+
       {screen === 'curriculum' && (
         <Curriculum
           profile={profile}
@@ -201,92 +285,63 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           onStartLesson={() => setScreen('classroom')}
           onOpenGymWorld={openGymWorldForTrack}
           onChangeTrack={openTrackPicker}
-          onGeneratePlan={generatePlan}
+          onGeneratePlan={() => void generatePlan()}
           planBusy={planBusy}
           backendModules={backendModules}
+          loading={curriculumLoading}
+          error={curriculumError}
+          onRetry={() => void loadBackendCurriculum()}
+          onStartModule={() => setScreen('classroom')}
+          topic={curriculumTopic}
+          goal={curriculumGoal}
         />
       )}
 
       {screen === 'classroom' && (
-        <Classroom onExit={() => setScreen('curriculum')} onModuleComplete={completeModule} />
-      )}
-
-      {screen === 'maths' && (
-        <SubjectClassroom
-          lesson={MATHS_LESSON}
-          onExit={() => setScreen('mathsStudio')}
-          onTestFinish={() => {
-            flashNotice('Maths module test finished')
-            setScreen('mathsStudio')
-          }}
-          renderTest={() => (
-            <MathsStudio
-              profile={profile}
-              xp={xp}
-              onChangeTrack={openTrackPicker}
-              onEarnXp={earnXp}
-              embedded
-            />
-          )}
-        />
-      )}
-
-      {screen === 'mathsStudio' && (
-        <MathsStudio
-          profile={profile}
-          xp={xp}
-          onChangeTrack={openTrackPicker}
-          onEarnXp={earnXp}
-          onStartLesson={() => setScreen('maths')}
-          onOpenGymWorld={() => openMap('maths')}
-        />
-      )}
-
-      {screen === 'coding' && (
-        <SubjectClassroom
-          lesson={CODING_LESSON}
-          onExit={() => setScreen('codingStudio')}
-          onTestFinish={() => {
-            flashNotice('Coding module test finished')
-            setScreen('codingStudio')
-          }}
-          renderTest={() => (
-            <CodingStudio
-              profile={profile}
-              xp={xp}
-              onChangeTrack={openTrackPicker}
-              onEarnXp={earnXp}
-              embedded
-            />
-          )}
-        />
-      )}
-
-      {screen === 'codingStudio' && (
-        <CodingStudio
-          profile={profile}
-          xp={xp}
-          onChangeTrack={openTrackPicker}
-          onEarnXp={earnXp}
-          onStartLesson={() => setScreen('coding')}
-          onOpenGymWorld={() => openMap('coding')}
+        <Classroom
+          onExit={() => setScreen('curriculum')}
+          onModuleComplete={completeModule}
+          moduleId={activeModule?.id ?? null}
+          moduleName={activeModule?.name ?? null}
         />
       )}
 
       {screen === 'map' && (
-        <GymMap
-          world={GYM_WORLDS[mapWorld]}
-          clearedGyms={cleared[mapWorld]}
-          onEnterGym={(id) => {
-            setActiveGymId(id)
-            setScreen('gym')
-          }}
-          onExit={leaveMap}
-        />
+        activeWorld ? (
+          <GymMap
+            world={activeWorld}
+            clearedGyms={activeClearedGyms}
+            onEnterGym={(id) => {
+              setActiveGymId(id)
+              setScreen('gym')
+            }}
+            onExit={leaveMap}
+          />
+        ) : (
+          <GymMapState
+            loading={gymsLoading}
+            error={gymsError}
+            onRetry={() => void loadGyms()}
+            onExit={leaveMap}
+          />
+        )
       )}
 
       {screen === 'gym' && activeGymId && (
-        mapWorld === 'kannada' && activeGym ? (
+        activeBackendGym ? (
+          <GymSituationView
+            gym={activeBackendGym}
+            profile={profile}
+            onExit={() => {
+              setActiveGymId(null)
+              setScreen('map')
+            }}
+            onCleared={(id) => {
+              void loadGyms()
+              clearGym(mapWorld, id)
+            }}
+          />
+        ) : mapWorld === 'kannada' && activeGym ? (
           <GymRoundView
             gym={activeGym}
             profile={profile}
@@ -341,5 +396,70 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
         </div>
       )}
     </>
+  )
+}
+
+/** Loading / empty / error state for the Gym Village when no backend world exists. */
+function GymMapState({
+  loading,
+  error,
+  onRetry,
+  onExit,
+}: {
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+  onExit: () => void
+}) {
+  return (
+    <div className="flex h-dvh flex-col bg-background bg-dither">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b-2 border-border bg-surface px-3 md:px-5">
+        <PixelButton variant="dark" size="sm" onClick={onExit} aria-label="Back">
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
+          <span className="hidden sm:inline">Back</span>
+        </PixelButton>
+        <span className="font-display text-[11px] tracking-[0.1em] text-foreground uppercase">Gym Village</span>
+      </header>
+      <main className="flex flex-1 items-center justify-center px-4">
+        <Panel className="w-full max-w-md p-6 text-center">
+          {loading ? (
+            <>
+              <p className="font-display text-[11px] tracking-[0.1em] text-muted uppercase">
+                Loading your Gym Village…
+              </p>
+              <div className="mt-4 flex justify-center gap-2" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <span key={i} className="size-8 animate-pulse border-2 border-border bg-surface-2" />
+                ))}
+              </div>
+            </>
+          ) : error ? (
+            <>
+              <p className="font-display text-[11px] tracking-[0.1em] text-destructive uppercase">
+                Could not load the Gym Village
+              </p>
+              <p className="mt-2 text-[13px] leading-relaxed text-muted">{error}</p>
+              <PixelButton size="sm" className="mt-4" onClick={onRetry}>
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                Try again
+              </PixelButton>
+            </>
+          ) : (
+            <>
+              <p className="font-display text-[11px] tracking-[0.1em] text-foreground uppercase">
+                No Gyms yet
+              </p>
+              <p className="mt-2 text-[13px] leading-relaxed text-muted">
+                Sage is still building your Gym Village. Generate your learning plan to unlock it.
+              </p>
+              <PixelButton size="sm" className="mt-4" onClick={onRetry}>
+                <RotateCcw className="size-3.5" aria-hidden="true" />
+                Refresh
+              </PixelButton>
+            </>
+          )}
+        </Panel>
+      </main>
+    </div>
   )
 }

@@ -97,6 +97,10 @@ def _system_prompt(
         "You may optionally request ONE learner-facing UI tool from the registry below, "
         "or none if a tool would not help. Never invent tool IDs or UI code.",
         "You do not finalise scores, set pass/fail, unlock Gyms or award badges.",
+        "CRITICAL — the learner has a SHORT attention span. Be extremely concise: "
+        "1-3 short sentences, max ~40 words. No long paragraphs, no preamble, no "
+        "restating the question. One idea per reply. If a list helps, use at most 3 "
+        "short bullets. Get to the point immediately.",
     ]
 
     if inp.assessment_active:
@@ -260,8 +264,9 @@ class Teacher:
     ) -> LessonDraft:
         """Generate a live lesson (segments of Sage speech + board blocks).
 
-        Uses the learner's profile, curriculum and original problem so the
-        lesson is not hardcoded.
+        Uses the learner's profile, curriculum, module and original problem so
+        the lesson is generated for the learner's actual domain and topic —
+        never hardcoded.
         """
         persona = await repo.get_user_profile(session, user_id)
         curriculum = await repo.get_latest_curriculum_for_user(session, user_id)
@@ -271,26 +276,76 @@ class Teacher:
         topic = persona.learning_topic if persona else ""
         goal = curriculum.goal if curriculum else (persona.goals[0] if persona and persona.goals else "")
 
+        # Resolve the module's real name/description/objectives from the saved
+        # curriculum so the lesson teaches the learner's actual next module.
+        resolved_name = module_name
+        resolved_desc = ""
+        objectives: list[str] = []
+        if curriculum is not None:
+            module = None
+            if module_id:
+                module = next((m for m in curriculum.modules if m.id == module_id), None)
+            if module is None:
+                module = next((m for m in curriculum.modules if m.name == module_name), None)
+            if module is None and curriculum.modules:
+                module = sorted(curriculum.modules, key=lambda m: m.order)[0]
+            if module is not None:
+                resolved_name = resolved_name or module.name
+                resolved_desc = module.description
+                subs = {s.id: s for s in curriculum.subtopics}
+                for sid in module.subtopic_ids:
+                    sub = subs.get(sid)
+                    if sub:
+                        objectives.extend(o.description for o in sub.learning_objectives)
+
+        domain_guidance = {
+            "mathematics": (
+                "Use 'eq' blocks for formulas/equations and 'facts' blocks for "
+                "labelled values (e.g. turning point, roots). Show worked steps."
+            ),
+            "coding": (
+                "Use 'code' blocks for short code snippets and 'facts' blocks for "
+                "inputs/outputs. Walk through the code line by line."
+            ),
+            "language": (
+                "Teach real phrases and patterns. Use 'rule' blocks for the pattern "
+                "and 'bullets' for examples in the target language."
+            ),
+            "public_speaking": (
+                "Teach delivery technique with concrete example lines. Use 'rule' "
+                "blocks for the technique and 'bullets' for what to say."
+            ),
+        }.get(domain, "Use clear, concrete examples.")
+
         system = (
-            "You are Sage, the learner's teacher in Talim. Create a short live lesson "
-            "as JSON matching the schema.\n"
+            "You are Sage, the learner's teacher in Talim. Create a rich, detailed live "
+            "lesson as JSON matching the schema.\n"
             "Rules:\n"
-            "- 4 to 6 segments. Each segment has one 'sage' line (what Sage says aloud) "
-            "and 1 to 3 board blocks.\n"
-            "- Board block kinds: kicker (small label), title, note, rule, bullets (items).\n"
-            "- Teach one concept step by step, with a concrete example and a short check question.\n"
+            "- 5 to 7 segments. Each segment has one 'sage' line (what Sage says aloud) "
+            "and 2 to 4 board blocks.\n"
+            "- Board block kinds: kicker (small label), title, note, rule, eq (formula), "
+            "code (snippet), bullets (items: list of strings), facts (items: list of "
+            "{label, value} objects).\n"
+            "- Teach one concept step by step, with a concrete worked example and a short check question.\n"
+            f"- Domain guidance: {domain_guidance}\n"
             "- Use the learner's preferred language for explanations; include the target "
             "language examples where relevant.\n"
             "- Do not invent facts about the learner. Keep it focused and practical.\n"
+            "- Each 'sage' line should be 2-3 full sentences (about 35-55 words) that "
+            "explain the idea clearly and warmly — enough detail to actually teach, not a "
+            "one-liner. Board blocks should be informative: titles <= 8 words, notes <= 30 "
+            "words, up to 4 bullets of <= 12 words each.\n"
             f"- Learner: name={persona.name if persona else 'learner'}; domain={domain}; "
             f"topic={topic}; goal={goal}; preferred_language={language}.\n"
-            f"- Module: {module_name or module_id or 'current module'}.\n"
+            f"- Module: {resolved_name or module_id or 'current module'}.\n"
+            f"- Module description: {resolved_desc or 'not provided'}.\n"
+            f"- Learning objectives: {', '.join(objectives) if objectives else 'not provided'}.\n"
             f"- Original problem: {original_problem.raw_description if original_problem else 'not provided'}."
         )
         return self._sarvam.invoke_structured(
             [
                 ("system", system),
-                ("human", f"Create the lesson for module: {module_name or module_id or topic}."),
+                ("human", f"Create the lesson for module: {resolved_name or module_id or topic}."),
             ],
             LessonDraft,
             max_tokens=4096,

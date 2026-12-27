@@ -1,27 +1,28 @@
 /**
  * Small API client for the Talim FastAPI backend.
  *
- * The backend URL is configurable via NEXT_PUBLIC_API_URL (default localhost:8000).
- * No secrets live here — the Sarvam key stays on the server.
+ * The backend URL is resolved at call time so the API shares the page's
+ * hostname (required for the SameSite=Lax session cookie). No secrets live
+ * here — the Sarvam key stays on the server.
  */
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '') ?? 'http://127.0.0.1:8000'
+import { apiBase } from '@/lib/api-config'
 
-/** Stable demo learner id until real auth exists. */
+/** Kept for backwards compatibility; identity now comes from the session cookie. */
 export const DEMO_USER_ID = 'demo-user'
 
-function headers(userId: string = DEMO_USER_ID): HeadersInit {
-  return {
-    'Content-Type': 'application/json',
-    'X-User-Id': userId,
-  }
+/** Resolve the backend base URL (re-exported for convenience). */
+export { apiBase }
+
+function headers(): HeadersInit {
+  return { 'Content-Type': 'application/json' }
 }
 
-async function request<T>(path: string, init?: RequestInit, userId?: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+async function request<T>(path: string, init?: RequestInit, _userId?: string): Promise<T> {
+  const res = await fetch(`${apiBase()}${path}`, {
     ...init,
-    headers: { ...headers(userId), ...(init?.headers ?? {}) },
+    credentials: 'include',
+    headers: { ...headers(), ...(init?.headers ?? {}) },
   })
   if (!res.ok) {
     let detail = res.statusText
@@ -45,6 +46,10 @@ export interface OnboardingPayload {
   description?: string
   original_problem?: string | null
   preferred_language?: string
+  /** Dynamic selections from onboarding (override track defaults). */
+  domain?: string | null
+  topic?: string | null
+  language_code?: string | null
 }
 
 export interface TeacherTurnPayload {
@@ -69,8 +74,166 @@ export interface TeacherTurnResponse {
   metadata?: Record<string, unknown>
 }
 
+/* ------------------------------------------------------------------ */
+/* Backend-generated curriculum + gyms                                 */
+/* ------------------------------------------------------------------ */
+
+export interface CurriculumObjective {
+  id: string
+  description: string
+  mastery_status: 'not_started' | 'learning' | 'developing' | 'mastered'
+  mastery_score: number
+}
+
+export interface CurriculumSubtopic {
+  id: string
+  name: string
+  description: string
+  recommended_playground: string
+  prerequisites: string[]
+  objectives: CurriculumObjective[]
+}
+
+export interface CurriculumModule {
+  id: string
+  name: string
+  description: string
+  order: number
+  subtopics: CurriculumSubtopic[]
+  objectives: CurriculumObjective[]
+  mastery: number
+  status: 'not_started' | 'in_progress' | 'completed'
+}
+
+export interface CurriculumResponse {
+  curriculum: {
+    id: string
+    domain: string
+    topic: string
+    goal: string
+    prerequisites: string[]
+    gym_ids: string[]
+    assessment_ids: string[]
+    pass_criteria: Record<string, unknown>
+    created_at: string
+  } | null
+  modules: CurriculumModule[]
+  assessments: unknown[]
+  progress: {
+    completed_modules: string[]
+    in_progress_modules: string[]
+    mastery: unknown[]
+  }
+}
+
+export interface PublicAssessment {
+  id: string
+  title: string
+  stage: string
+  instructions: string
+  pass_score: number
+  max_hints: number
+  time_limit_seconds: number | null
+  learning_objective_ids: string[]
+  items: {
+    id: string
+    prompt: string
+    response_type: string
+    max_score: number
+    learning_objective_ids: string[]
+  }[]
+  rubric: { id: string; name: string; weight: number; max_score: number }[]
+}
+
+export interface GymSituation {
+  id: string
+  gym_id: string
+  title: string
+  description: string
+  scenario: string
+  task: string
+  difficulty: string
+  learning_objective_ids: string[]
+  assessment_id: string
+  playground: {
+    template_id: string
+    playground_type: string
+    initial_data: Record<string, unknown>
+    settings: Record<string, unknown>
+  }
+  assessment: PublicAssessment | null
+}
+
+export interface GymDefinitionView {
+  id: string
+  title: string
+  description: string
+  order: number
+  learning_objective_ids: string[]
+  situation_ids: string[]
+  prerequisite_gym_ids: string[]
+  badge_id: string
+  map_position: Record<string, number>
+  badge: { id: string; name: string; description: string; image_id: string | null } | null
+  situations: GymSituation[]
+  progress: {
+    status: 'locked' | 'unlocked' | 'in_progress' | 'cleared'
+    attempt_count: number
+    badge_awarded: boolean
+    cleared_at: string | null
+    latest_attempt_id: string | null
+    best_scorecard_id: string | null
+  }
+  unlocked: boolean
+  cleared: boolean
+}
+
+export interface ChampionshipView {
+  unlocked: boolean
+  completed: boolean
+  completed_at: string | null
+  challenge_situation_id: string | null
+  assessment_id: string | null
+  comparison_summary: Record<string, unknown>
+  improvement_areas: string[]
+  situation: {
+    id: string
+    title: string
+    description: string
+    scenario: string
+    task: string
+    difficulty: string
+    assessment_id: string
+    playground: GymSituation['playground']
+    assessment: PublicAssessment | null
+  } | null
+}
+
+export interface GymsResponse {
+  gyms: GymDefinitionView[]
+  badges: unknown[]
+  championship: ChampionshipView | null
+}
+
 export const api = {
   health: () => request<{ status: string; sarvam_configured: boolean }>('/health'),
+
+  // -- auth -------------------------------------------------------------
+  register: (email: string, password: string) =>
+    request<{ user_id: string; email: string }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  login: (email: string, password: string) =>
+    request<{ user_id: string; email: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  me: () => request<{ user_id: string; email: string | null }>('/api/auth/me'),
 
   saveOnboarding: (payload: OnboardingPayload, userId?: string) =>
     request<{ saved: boolean; domain: string; original_problem_id: string | null }>(
@@ -102,6 +265,21 @@ export const api = {
   getPlan: (userId?: string) =>
     request<{ curriculum: unknown }>('/api/plan', undefined, userId),
 
+  /** Backend-generated curriculum with subtopics, objectives and mastery. */
+  getCurriculum: (userId?: string) =>
+    request<CurriculumResponse>('/api/curriculum', undefined, userId),
+
+  /** Mark an Academy module complete (updates mastery, never Gym badges). */
+  completeModule: (moduleId: string, score?: number, userId?: string) =>
+    request<{ ok: boolean; module_id: string; objectives_updated: string[] }>(
+      `/api/curriculum/modules/${encodeURIComponent(moduleId)}/complete`,
+      { method: 'POST', body: JSON.stringify({ score: score ?? null }) },
+      userId,
+    ),
+
+  /** Backend-generated Gym definitions, situations, progress and badges. */
+  getGyms: (userId?: string) => request<GymsResponse>('/api/gyms', undefined, userId),
+
   teacherTurn: (payload: TeacherTurnPayload, userId?: string) =>
     request<TeacherTurnResponse>(
       '/api/teacher/turn',
@@ -118,7 +296,7 @@ export const api = {
       module_tag: string
       segments: {
         sage: string
-        blocks: { kind: string; text?: string | null; items?: string[] }[]
+        blocks: { kind: string; text?: string | null; items?: unknown[] }[]
       }[]
     }>('/api/lesson', { method: 'POST', body: JSON.stringify(payload) }, userId),
 
@@ -172,18 +350,66 @@ export const api = {
     ),
 
   /** Transcribe recorded audio with Saaras v4. */
-  transcribe: async (audio: Blob, languageCode?: string, userId?: string) => {
+  transcribe: async (audio: Blob, languageCode?: string, _userId?: string) => {
     const form = new FormData()
     form.append('file', audio, 'audio.webm')
     const qs = languageCode ? `?language_code=${encodeURIComponent(languageCode)}` : ''
-    const res = await fetch(`${API_BASE}/api/voice/transcribe${qs}`, {
+    const res = await fetch(`${apiBase()}/api/voice/transcribe${qs}`, {
       method: 'POST',
-      headers: { 'X-User-Id': userId ?? DEMO_USER_ID },
+      credentials: 'include',
       body: form,
     })
     if (!res.ok) throw new Error(`API ${res.status}: ${res.statusText}`)
     return (await res.json()) as { transcript: string; language_code?: string }
   },
+
+  /** Transcribe + clean up a short recording with Sarvam Dictate. */
+  dictate: async (audio: Blob, languageCode?: string, _userId?: string) => {
+    const form = new FormData()
+    form.append('file', audio, 'audio.webm')
+    const qs = languageCode ? `?language_code=${encodeURIComponent(languageCode)}` : ''
+    const res = await fetch(`${apiBase()}/api/voice/dictate${qs}`, {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    })
+    if (!res.ok) throw new Error(`API ${res.status}: ${res.statusText}`)
+    return (await res.json()) as { transcript: string; text: string; language_code?: string }
+  },
+
+  /** Classify the learner's free-form goal into a domain + language (Sarvam Prism). */
+  classifyIntent: (text: string, userId?: string) =>
+    request<{
+      domain: string
+      confidence: number
+      probabilities: Record<string, number>
+      language_code?: string
+      language_confidence?: number
+    }>(
+      '/api/onboarding/intent',
+      { method: 'POST', body: JSON.stringify({ text }) },
+      userId,
+    ),
+
+  /** Translate short text (Sarvam Translate / Mayura). */
+  translate: (
+    text: string,
+    sourceLanguageCode = 'en-IN',
+    targetLanguageCode = 'hi-IN',
+    userId?: string,
+  ) =>
+    request<{ translated_text: string }>(
+      '/api/translate',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          text,
+          source_language_code: sourceLanguageCode,
+          target_language_code: targetLanguageCode,
+        }),
+      },
+      userId,
+    ),
 
   /** Synthesize Sage's reply with Bulbul v4 Flash; returns an audio_ref. */
   speak: (text: string, languageCode?: string, userId?: string) =>
@@ -197,5 +423,23 @@ export const api = {
     ),
 
   /** URL for a generated audio artifact. */
-  audioUrl: (audioRef: string) => `${API_BASE}/api/voice/${audioRef}`,
+  audioUrl: (audioRef: string) => `${apiBase()}/api/voice/${audioRef}`,
+
+  /** Save the full lesson conversation as study notes. */
+  lessonNotes: (
+    payload: {
+      session_id: string
+      module_id?: string | null
+      module_name?: string | null
+      lesson_title?: string | null
+      transcript: { role: string; text: string }[]
+      language_code?: string | null
+    },
+    userId?: string,
+  ) =>
+    request<{ notes: string; session_id: string; module_id: string | null; lesson_title: string | null }>(
+      '/api/lesson/notes',
+      { method: 'POST', body: JSON.stringify(payload) },
+      userId,
+    ),
 }

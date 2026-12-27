@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Mic, Pause, Play, SendHorizontal, SkipForward, X } from 'lucide-react'
+import { BookOpen, Mic, Pause, Play, SendHorizontal, SkipForward, X } from 'lucide-react'
 import {
   ORDERING_FOOD_LESSON,
   SAGE_ASK_REPLIES,
@@ -15,7 +15,7 @@ import { ModuleTest } from '@/components/module-test'
 import { LanguageSelect } from '@/components/language-select'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { playAudio, startRecording, type Recorder } from '@/lib/voice'
+import { playAudio, startRecording, streamSpeak, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const TYPE_TICK_MS = 22
@@ -26,11 +26,15 @@ function blockCost(block: BoardBlock): number {
     case 'title':
     case 'note':
     case 'rule':
+    case 'eq':
+    case 'code':
       return block.text.length
     case 'phrase':
       return block.kn.length + block.roman.length + block.en.length
     case 'bullets':
       return block.items.reduce((total, item) => total + item.length, 0)
+    case 'facts':
+      return block.items.reduce((total, item) => total + item.label.length + item.value.length, 0)
     case 'formula':
       return block.items.length * 8 + block.result.length + block.resultRoman.length
   }
@@ -89,6 +93,26 @@ function BoardLine({ block, revealed }: { block: BoardBlock; revealed: number })
     )
   }
 
+  if (block.kind === 'eq') {
+    return (
+      <p className="inline-flex w-fit max-w-full items-center border-2 border-border-strong bg-surface px-3.5 py-2.5 font-display text-[16px] leading-relaxed text-primary pixel-shadow-sm md:text-[22px]">
+        <span>
+          {block.text.slice(0, revealed)}
+          {typing && <Caret />}
+        </span>
+      </p>
+    )
+  }
+
+  if (block.kind === 'code') {
+    return (
+      <pre className="w-fit max-w-full overflow-x-auto border-2 border-border-strong bg-screen px-3.5 py-2.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap text-accent">
+        {block.text.slice(0, revealed)}
+        {typing && <Caret />}
+      </pre>
+    )
+  }
+
   if (block.kind === 'phrase') {
     const knShown = block.kn.slice(0, revealed)
     const afterKn = Math.max(0, revealed - block.kn.length)
@@ -143,6 +167,38 @@ function BoardLine({ block, revealed }: { block: BoardBlock; revealed: number })
           )
         })}
       </ul>
+    )
+  }
+
+  if (block.kind === 'facts') {
+    let cursor = 0
+    return (
+      <dl className="flex flex-wrap gap-2">
+        {block.items.map((item, i) => {
+          const start = cursor
+          const itemCost = item.label.length + item.value.length
+          cursor += itemCost
+          const shown = Math.max(0, Math.min(revealed - start, itemCost))
+          if (shown <= 0) return null
+          const valueShown = item.value.slice(0, Math.max(0, shown - item.label.length))
+          const finished = shown >= itemCost
+          return (
+            <div
+              key={i}
+              className={cn(
+                'animate-pop border-2 bg-surface px-3 py-2',
+                finished ? 'border-border-strong' : 'border-border',
+              )}
+            >
+              <dt className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">{item.label}</dt>
+              <dd className="mt-1 font-mono text-[13px] leading-relaxed whitespace-pre text-chalk">
+                {shown > item.label.length ? valueShown : ''}
+                {!finished && <Caret />}
+              </dd>
+            </div>
+          )
+        })}
+      </dl>
     )
   }
 
@@ -231,11 +287,16 @@ function SageStage({ speaking }: { speaking: boolean }) {
 interface ClassroomProps {
   onExit: () => void
   onModuleComplete: () => void
+  /** Backend module id to generate the lesson for. */
+  moduleId?: string | null
+  /** Backend module name (fallback when no id). */
+  moduleName?: string | null
 }
 
-export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
+export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: ClassroomProps) {
   const [lesson, setLesson] = useState<LessonSegment[]>(ORDERING_FOOD_LESSON)
   const [lessonTitle, setLessonTitle] = useState('Ordering food politely')
+  const [lessonLoading, setLessonLoading] = useState(true)
   const [phase, setPhase] = useState<'lesson' | 'test'>('lesson')
   const [pos, setPos] = useState({ seg: 0, chars: 0 })
   const [manualPaused, setManualPaused] = useState(false)
@@ -243,12 +304,22 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
   const [askText, setAskText] = useState('')
   const [askReply, setAskReply] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
+  const [audioReady, setAudioReady] = useState(false)
+  const [audioDone, setAudioDone] = useState(false)
+  const [notesOpen, setNotesOpen] = useState(false)
+  const [notes, setNotes] = useState<string | null>(null)
+  const [notesBusy, setNotesBusy] = useState(false)
+  const [noteListening, setNoteListening] = useState(false)
+  const [noteText, setNoteText] = useState('')
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const recorderRef = useRef<Recorder | null>(null)
+  const noteRecorderRef = useRef<Recorder | null>(null)
   const sampleIndex = useRef(0)
   const sessionIdRef = useRef(`classroom-${Math.random().toString(36).slice(2, 10)}`)
   const stopAudioRef = useRef<(() => void) | null>(null)
   const spokenSegRef = useRef<number>(-1)
+  // Full lesson conversation (Sage's lines + learner questions) for notes.
+  const transcriptRef = useRef<{ role: string; text: string }[]>([])
 
   const segment = lesson[pos.seg]
   const total = segmentCost(segment)
@@ -258,12 +329,17 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
   const paused = manualPaused || askPaused
   const speaking = phase === 'lesson' && !paused && !typedDone
 
-  // Load a generated lesson for the learner's current module (best-effort).
+  // Load a generated lesson for the learner's current module.
   useEffect(() => {
     let cancelled = false
+    setLessonLoading(true)
     void (async () => {
       try {
-        const res = await api.generateLesson({ language: getStoredLanguage() })
+        const res = await api.generateLesson({
+          module_id: moduleId ?? null,
+          module_name: moduleName ?? null,
+          language: getStoredLanguage(),
+        })
         if (cancelled || !res.segments?.length) return
         const mapped: LessonSegment[] = res.segments.map((s, i) => ({
           id: `gen-${i}`,
@@ -271,7 +347,33 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
           holdMs: 2200,
           blocks: s.blocks.map((b) => {
             if (b.kind === 'bullets') {
-              return { kind: 'bullets', items: b.items ?? [] } as BoardBlock
+              // Bullets should be strings; coerce any object items to readable text.
+              const items = (b.items ?? []).map((it) => {
+                if (it && typeof it === 'object') {
+                  const rec = it as { label?: unknown; value?: unknown; text?: unknown }
+                  if (rec.label !== undefined || rec.value !== undefined) {
+                    return `${String(rec.label ?? '')}: ${String(rec.value ?? '')}`.trim()
+                  }
+                  if (rec.text !== undefined) return String(rec.text)
+                  return JSON.stringify(it)
+                }
+                return String(it)
+              })
+              return { kind: 'bullets', items } as BoardBlock
+            }
+            if (b.kind === 'facts') {
+              // Facts arrive as {label, value} objects — keep them structured.
+              const facts = (b.items ?? []).map((it) => {
+                if (it && typeof it === 'object') {
+                  const rec = it as { label?: unknown; value?: unknown }
+                  return {
+                    label: String(rec.label ?? ''),
+                    value: String(rec.value ?? ''),
+                  }
+                }
+                return { label: '', value: String(it) }
+              })
+              return { kind: 'facts', items: facts } as BoardBlock
             }
             return { kind: b.kind, text: b.text ?? '' } as BoardBlock
           }),
@@ -279,34 +381,74 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
         setLesson(mapped)
         setLessonTitle(res.title || 'Live lesson')
         setPos({ seg: 0, chars: 0 })
+        spokenSegRef.current = -1
       } catch {
         /* backend offline — keep the local demo lesson */
+      } finally {
+        if (!cancelled) setLessonLoading(false)
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [moduleId, moduleName])
 
   // Speak Sage's line for the current segment via Bulbul TTS.
+  // Streaming is the default path; complete-file TTS is the fallback.
+  // Text reveal waits for the audio so speech and board stay in sync.
   useEffect(() => {
-    if (phase !== 'lesson' || paused) return
+    if (phase !== 'lesson' || paused || lessonLoading) return
     if (spokenSegRef.current === pos.seg) return
     spokenSegRef.current = pos.seg
+    // Text types immediately; audio streams in parallel so content never stalls.
+    setAudioReady(true)
+    setAudioDone(false)
+    // Record Sage's line in the lesson transcript for note-taking.
+    transcriptRef.current.push({ role: 'sage', text: segment.sage })
     let cancelled = false
-    void (async () => {
+    let fellBack = false
+
+    const fallback = async () => {
+      if (cancelled || fellBack) return
+      fellBack = true
       try {
         const res = await api.speak(segment.sage, getStoredLanguage())
-        if (cancelled || !res.audio_ref) return
-        stopAudioRef.current = playAudio(api.audioUrl(res.audio_ref))
+        if (cancelled || !res.audio_ref) {
+          setAudioDone(true)
+          return
+        }
+        stopAudioRef.current = playAudio(api.audioUrl(res.audio_ref), () => {
+          setAudioDone(true)
+        })
       } catch {
         /* TTS unavailable — text still shows */
+        setAudioDone(true)
       }
-    })()
+    }
+
+    const handle = streamSpeak({
+      text: segment.sage,
+      languageCode: getStoredLanguage(),
+      onDone: () => {
+        if (!cancelled) setAudioDone(true)
+      },
+      onError: () => {
+        void fallback()
+      },
+    })
+    stopAudioRef.current = () => handle.stop()
+
+    // Safety net: never let a segment stall waiting for audio.
+    const stallTimer = setTimeout(() => {
+      if (!cancelled) setAudioDone(true)
+    }, 12000)
+
     return () => {
       cancelled = true
+      clearTimeout(stallTimer)
+      handle.stop()
     }
-  }, [phase, paused, pos.seg, segment.sage])
+  }, [phase, paused, pos.seg, segment.sage, lessonLoading])
 
   // Stop audio on unmount.
   useEffect(() => {
@@ -315,23 +457,20 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     }
   }, [])
 
-  // type the current segment
+  // type the current segment (only once the audio for this segment is ready)
   useEffect(() => {
-    if (phase !== 'lesson' || paused || typedDone) return
+    if (phase !== 'lesson' || paused || typedDone || !audioReady) return
     const id = setTimeout(() => {
       setPos((p) => ({ ...p, chars: p.chars + 1 }))
     }, TYPE_TICK_MS)
     return () => clearTimeout(id)
-  }, [phase, paused, typedDone, pos.seg, pos.chars])
+  }, [phase, paused, typedDone, pos.seg, pos.chars, audioReady])
 
-  // dwell on a finished segment, then move on
+  // Move to the next slide as soon as Sage finishes speaking — no artificial wait.
   useEffect(() => {
-    if (phase !== 'lesson' || paused || !typedDone || isLast) return
-    const id = setTimeout(() => {
-      setPos((p) => ({ seg: Math.min(lesson.length - 1, p.seg + 1), chars: 0 }))
-    }, segment.holdMs)
-    return () => clearTimeout(id)
-  }, [phase, paused, typedDone, isLast, pos.seg, segment.holdMs, lesson.length])
+    if (phase !== 'lesson' || paused || !typedDone || isLast || !audioDone) return
+    setPos((p) => ({ seg: Math.min(lesson.length - 1, p.seg + 1), chars: 0 }))
+  }, [phase, paused, typedDone, isLast, pos.seg, lesson.length, audioDone])
 
   useEffect(() => {
     return () => {
@@ -347,6 +486,10 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
       setPhase('test')
       return
     }
+    stopAudioRef.current?.()
+    stopAudioRef.current = null
+    setAudioReady(false)
+    setAudioDone(false)
     setPos((p) => ({ seg: Math.min(lesson.length - 1, p.seg + 1), chars: 0 }))
   }
 
@@ -360,6 +503,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     // Pause the lecture and stop Sage's current audio while answering the doubt.
     stopAudioRef.current?.()
     stopAudioRef.current = null
+    transcriptRef.current.push({ role: 'learner', text: query })
 
     let answer: string | null = null
     // Ask the real Teacher agent first; fall back to the local reply if offline.
@@ -382,15 +526,22 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     }
     setAskReply(answer)
 
-    // Speak the answer aloud (real-time voice explanation).
-    try {
-      const spoken = await api.speak(answer, getStoredLanguage())
-      if (spoken.audio_ref) {
-        stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
-      }
-    } catch {
-      /* TTS unavailable — text answer still shows */
-    }
+    // Speak the answer aloud (streaming TTS, complete-file fallback).
+    const handle = streamSpeak({
+      text: answer,
+      languageCode: getStoredLanguage(),
+      onError: () => {
+        void api
+          .speak(answer as string, getStoredLanguage())
+          .then((spoken) => {
+            if (spoken.audio_ref) stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
+          })
+          .catch(() => {
+            /* TTS unavailable — text answer still shows */
+          })
+      },
+    })
+    stopAudioRef.current = () => handle.stop()
   }
 
   function resumeLesson() {
@@ -399,8 +550,62 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     setAskReply(null)
     setAskPaused(false)
     setManualPaused(false)
+    setAudioReady(false)
+    setAudioDone(false)
     // Re-speak the current segment when the lecture resumes.
     spokenSegRef.current = -1
+  }
+
+  /** Build and persist study notes from the full lesson conversation. */
+  async function saveNotes() {
+    if (notesBusy) return
+    setNotesBusy(true)
+    try {
+      const transcript = [...transcriptRef.current]
+      if (noteText.trim()) transcript.push({ role: 'learner', text: noteText.trim() })
+      const res = await api.lessonNotes({
+        session_id: sessionIdRef.current,
+        module_id: moduleId ?? null,
+        module_name: moduleName ?? null,
+        lesson_title: lessonTitle,
+        transcript,
+        language_code: getStoredLanguage(),
+      })
+      setNotes(res.notes)
+    } catch {
+      // Fall back to a local rendering so notes are still available.
+      const local = transcriptRef.current
+        .map((t) => `${t.role === 'sage' ? 'Sage' : 'Learner'}: ${t.text}`)
+        .join('\n')
+      setNotes(local || 'No notes yet.')
+    } finally {
+      setNotesBusy(false)
+    }
+  }
+
+  /** Dictate a note with Sarvam Dictate (voice → clean text). */
+  async function toggleNoteVoice() {
+    if (noteListening) {
+      setNoteListening(false)
+      const rec = noteRecorderRef.current
+      noteRecorderRef.current = null
+      if (!rec) return
+      try {
+        const blob = await rec.stop()
+        const result = await api.dictate(blob, getStoredLanguage())
+        const text = (result.text || result.transcript || '').trim()
+        if (text) setNoteText((prev) => (prev ? `${prev} ${text}` : text))
+      } catch {
+        /* dictation failed — typing still works */
+      }
+      return
+    }
+    try {
+      noteRecorderRef.current = await startRecording()
+      setNoteListening(true)
+    } catch {
+      setNoteListening(false)
+    }
   }
 
   async function toggleVoice() {
@@ -449,6 +654,30 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
     )
   }
 
+  if (lessonLoading) {
+    return (
+      <div className="flex h-dvh flex-col items-center justify-center gap-4 bg-screen px-4">
+        <SageFace size="md" />
+        <p className="font-display text-[11px] tracking-[0.14em] text-chalk uppercase">
+          Sage is preparing your lesson…
+        </p>
+        <div className="flex gap-2" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="size-2 animate-blink bg-primary"
+              style={{ animationDelay: `${i * 160}ms` }}
+            />
+          ))}
+        </div>
+        <PixelButton variant="ghost" size="sm" onClick={onExit}>
+          <X className="size-3.5" aria-hidden="true" />
+          Exit
+        </PixelButton>
+      </div>
+    )
+  }
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-screen">
       <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b-2 border-border bg-surface px-3 md:px-5">
@@ -462,7 +691,7 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
             Live
           </span>
           <span className="truncate font-display text-[10px] tracking-[0.08em] text-foreground uppercase">
-            Module 04 <span className="text-muted">· {lessonTitle}</span>
+            {lessonLoading ? 'Preparing lesson…' : lessonTitle}
           </span>
         </div>
 
@@ -481,6 +710,18 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
               />
             ))}
           </span>
+          <PixelButton
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setNotesOpen((v) => !v)
+              if (!notes) void saveNotes()
+            }}
+            aria-label="Lesson notes"
+          >
+            <BookOpen className="size-3.5" aria-hidden="true" />
+            <span className="hidden lg:inline">Notes</span>
+          </PixelButton>
           <PixelButton
             variant="ghost"
             size="sm"
@@ -638,6 +879,93 @@ export function Classroom({ onExit, onModuleComplete }: ClassroomProps) {
             </div>
           </div>
         </div>
+
+        {/* Lesson notes panel */}
+        {notesOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="Close notes"
+              onClick={() => setNotesOpen(false)}
+              className="absolute inset-0 z-30 cursor-default bg-screen/55"
+            />
+            <aside
+              className="animate-rise pixel-shadow-lg absolute inset-y-0 right-0 z-40 flex w-[min(24rem,94vw)] flex-col border-l-2 border-primary bg-surface/95 backdrop-blur-sm"
+              aria-label="Lesson notes"
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b-2 border-border px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <SageFace size="sm" className="size-8" />
+                  <span className="font-display text-[10px] tracking-[0.14em] text-primary uppercase">
+                    Lesson notes
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNotesOpen(false)}
+                  aria-label="Close notes"
+                  className="flex size-8 cursor-pointer items-center justify-center border-2 border-border bg-background text-muted hover:border-primary hover:text-primary"
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+                <div>
+                  <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                    Everything from this lesson
+                  </p>
+                  {notesBusy ? (
+                    <p className="mt-2 text-[13px] text-muted">Writing your notes…</p>
+                  ) : notes ? (
+                    <pre className="mt-2 max-h-64 overflow-y-auto border-2 border-border bg-background p-3 font-mono text-[12px] leading-relaxed whitespace-pre-wrap text-foreground">
+                      {notes}
+                    </pre>
+                  ) : (
+                    <p className="mt-2 text-[13px] text-muted">No notes yet.</p>
+                  )}
+                </div>
+
+                <div className="border-t-2 border-dashed border-border pt-3">
+                  <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                    Add a note (type or dictate)
+                  </p>
+                  <textarea
+                    value={noteText}
+                    onChange={(e) => setNoteText(e.target.value)}
+                    rows={3}
+                    placeholder="Type a note, or tap the mic to dictate…"
+                    className="mt-2 w-full resize-none border-2 border-border bg-background px-2.5 py-2 font-mono text-[13px] leading-relaxed text-foreground placeholder:text-muted/60 focus:border-primary focus:outline-none"
+                  />
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void toggleNoteVoice()}
+                      aria-label={noteListening ? 'Stop dictation' : 'Dictate a note'}
+                      aria-pressed={noteListening}
+                      className={cn(
+                        'flex h-9 cursor-pointer items-center gap-1.5 border-2 px-2.5 font-display text-[9px] tracking-[0.1em] uppercase transition-colors',
+                        noteListening
+                          ? 'border-accent bg-accent text-accent-foreground'
+                          : 'border-border-strong bg-background text-foreground hover:border-accent hover:text-accent',
+                      )}
+                    >
+                      {noteListening ? (
+                        <Equalizer active bars={4} barClassName="bg-accent-foreground" className="h-3.5" />
+                      ) : (
+                        <Mic className="size-3.5" aria-hidden="true" />
+                      )}
+                      {noteListening ? 'Listening…' : 'Dictate'}
+                    </button>
+                    <PixelButton size="sm" onClick={() => void saveNotes()} disabled={notesBusy}>
+                      Save notes
+                    </PixelButton>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </>
+        )}
       </main>
     </div>
   )
