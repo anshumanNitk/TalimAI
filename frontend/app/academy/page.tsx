@@ -1,6 +1,5 @@
 import type { Metadata } from 'next'
 import { AcademyApp } from '@/components/academy-app'
-import { AuthGate } from '@/components/auth-gate'
 import type { TrackId } from '@/lib/academy-data'
 
 const TRACK_IDS: TrackId[] = ['kannada', 'maths', 'coding', 'public_speaking']
@@ -23,9 +22,7 @@ export default async function AcademyPage({
   const params = await searchParams
   return (
     <div className="min-h-dvh">
-      <AuthGate>
-        <AcademyApp initialTrack={parseTrack(params.track)} />
-      </AuthGate>
+      <AcademyApp initialTrack={parseTrack(params.track)} />
     </div>
   )
 }

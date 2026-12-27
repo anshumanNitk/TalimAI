@@ -89,7 +89,10 @@ class Settings(BaseSettings):
         )
     )
 
-    # Authentication. AUTH_SECRET signs session tokens; set it in production.
+    # Authentication. Disabled by default for the POC: every request resolves to
+    # a single demo learner. Set AUTH_ENABLED=true to require real sessions.
+    auth_enabled: bool = False
+    # AUTH_SECRET signs session tokens; set it in production when auth is on.
     auth_secret: SecretStr = Field(
         default_factory=lambda: SecretStr("dev-insecure-secret-change-me")
     )

@@ -13,7 +13,7 @@ from app.services.auth_service import AuthService, hash_password, verify_passwor
 
 
 @pytest_asyncio.fixture
-async def client(monkeypatch):
+async def client(monkeypatch, enable_auth):
     engine = make_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

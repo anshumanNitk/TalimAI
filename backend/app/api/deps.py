@@ -1,8 +1,11 @@
 """API dependencies.
 
-``get_current_user_id`` resolves the trusted learner identity from a validated
-session token (HttpOnly cookie or ``Authorization: Bearer`` header). The
-``X-User-Id`` header is no longer trusted as identity.
+``get_current_user_id`` resolves the learner identity.
+
+Auth is disabled by default for the POC (``AUTH_ENABLED=false``): every request
+resolves to a single demo learner so the app works without a login screen. When
+``AUTH_ENABLED=true`` it validates a session token (HttpOnly cookie or
+``Authorization: Bearer`` header) and rejects unauthenticated requests.
 """
 
 from __future__ import annotations
@@ -11,6 +14,9 @@ from fastapi import HTTPException, Request
 
 from app.core.config import get_settings
 from app.services.auth_service import AuthError, get_auth_service
+
+# The single learner used while authentication is disabled.
+DEMO_USER_ID = "demo-user"
 
 
 def _extract_token(request: Request) -> str | None:
@@ -25,7 +31,15 @@ def _extract_token(request: Request) -> str | None:
 
 
 async def get_current_user_id(request: Request) -> str:
-    """Return the authenticated learner id, or raise 401."""
+    """Return the learner id.
+
+    With auth disabled (default) this is always the demo learner. With auth
+    enabled it validates the session token and raises 401 when missing/invalid.
+    """
+    settings = get_settings()
+    if not settings.auth_enabled:
+        return DEMO_USER_ID
+
     token = _extract_token(request)
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated.")

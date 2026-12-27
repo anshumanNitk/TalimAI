@@ -14,7 +14,7 @@ from app.services.auth_service import get_auth_service
 
 
 @pytest_asyncio.fixture
-async def client(tmp_path):
+async def client(tmp_path, enable_auth):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -229,7 +229,7 @@ async def test_gyms_never_expose_private_evaluation_config(client):
 
 
 @pytest.mark.asyncio
-async def test_gyms_requires_auth(client):
+async def test_gyms_requires_auth(client, enable_auth):
     c, _ = client
     r = await c.get("/api/gyms")
     assert r.status_code == 401

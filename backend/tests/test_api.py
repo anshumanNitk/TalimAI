@@ -106,7 +106,7 @@ async def test_progress_empty(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_attempt_ownership_enforced(client: AsyncClient):
+async def test_attempt_ownership_enforced(client: AsyncClient, enable_auth):
     r = await client.post(
         "/api/attempts",
         json={"assessment_id": "a1", "stage": "academy"},
