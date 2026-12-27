@@ -235,6 +235,9 @@ export const api = {
 
   me: () => request<{ user_id: string; email: string | null }>('/api/auth/me'),
 
+  /** Wipe all learner data so a refresh starts from a clean slate (demo mode). */
+  resetDemo: () => request<{ ok: boolean }>('/api/reset', { method: 'POST' }),
+
   saveOnboarding: (payload: OnboardingPayload, userId?: string) =>
     request<{ saved: boolean; domain: string; original_problem_id: string | null }>(
       '/api/onboarding',
@@ -299,6 +302,30 @@ export const api = {
         blocks: { kind: string; text?: string | null; items?: unknown[] }[]
       }[]
     }>('/api/lesson', { method: 'POST', body: JSON.stringify(payload) }, userId),
+
+  /** Generate a domain-aware module test for the learner's current module. */
+  generateModuleTest: (
+    payload: { module_id?: string | null; module_name?: string | null; language?: string },
+    userId?: string,
+  ) =>
+    request<{
+      title: string
+      module_tag: string
+      questions: {
+        kind: 'choice' | 'type' | 'numeric' | 'code' | 'speech'
+        prompt: string
+        helper?: string | null
+        options?: string[]
+        answer_index?: number | null
+        answers?: string[]
+        placeholder?: string | null
+        expected_value?: number | null
+        tolerance?: number
+        starter_code?: string | null
+        language?: string | null
+        sample_answer?: string | null
+      }[]
+    }>('/api/module-test', { method: 'POST', body: JSON.stringify(payload) }, userId),
 
   createAttempt: (
     payload: { assessment_id: string; stage?: string; gym_id?: string | null; situation_id?: string | null },

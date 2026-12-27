@@ -121,6 +121,43 @@ class LessonDraft(AppModel):
     segments: list[LessonSegmentDraft] = Field(default_factory=list)
 
 
+class ModuleTestQuestionDraft(AppModel):
+    """One question in a generated module test.
+
+    ``kind`` selects the learner-facing tool:
+    - ``choice``  -> multiple-choice options
+    - ``type``    -> short text / fill-in-the-blank
+    - ``numeric`` -> numeric answer (maths)
+    - ``code``    -> code editor (coding)
+    - ``speech``  -> spoken answer (public speaking)
+    """
+
+    kind: Literal["choice", "type", "numeric", "code", "speech"]
+    prompt: str
+    helper: str | None = None
+    # choice
+    options: list[str] = Field(default_factory=list)
+    answer_index: int | None = None
+    # type / numeric
+    answers: list[str] = Field(default_factory=list)
+    placeholder: str | None = None
+    expected_value: float | None = None
+    tolerance: float = 0.0
+    # code
+    starter_code: str | None = None
+    language: str | None = None
+    # speech
+    sample_answer: str | None = None
+
+
+class ModuleTestDraft(AppModel):
+    """A generated module test for the learner's current module."""
+
+    title: str
+    module_tag: str = ""
+    questions: list[ModuleTestQuestionDraft] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Evaluator
 # ---------------------------------------------------------------------------

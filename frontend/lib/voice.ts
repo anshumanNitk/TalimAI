@@ -101,7 +101,12 @@ export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
   let nextStartTime = 0
   let started = false
   let pendingSources = 0
-  let finished = false
+  // ``streamDone`` = the server sent its final frame. ``completed`` = we have
+  // already reported completion to the caller. Keeping these separate matters:
+  // setting a single flag before calling finish() made finish() return early,
+  // so onDone never fired and callers fell back to a timeout.
+  let streamDone = false
+  let completed = false
   let doneTimer: ReturnType<typeof setTimeout> | null = null
   let firstChunkTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -123,8 +128,8 @@ export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
   }
 
   const finish = () => {
-    if (finished || stopped) return
-    finished = true
+    if (completed || stopped) return
+    completed = true
     cleanup()
     onDone?.()
   }
@@ -172,7 +177,7 @@ export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
     pendingSources += 1
     source.onended = () => {
       pendingSources -= 1
-      if (pendingSources <= 0 && finished) finish()
+      if (pendingSources <= 0 && streamDone) finish()
     }
     source.start(startAt)
     if (!started) {
@@ -218,12 +223,22 @@ export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
       }
       scheduleChunk(msg.data)
     } else if (msg.type === 'done') {
-      finished = true
+      streamDone = true
       // Wait for queued audio to drain before signalling completion.
       if (pendingSources <= 0) {
         finish()
       } else {
-        doneTimer = setTimeout(() => finish(), 15000)
+        // Safety net only: never cut off audio that is still playing. If
+        // sources are still queued, re-check instead of force-finishing.
+        const checkDrain = () => {
+          if (stopped) return
+          if (pendingSources <= 0) {
+            finish()
+          } else {
+            doneTimer = setTimeout(checkDrain, 2000)
+          }
+        }
+        doneTimer = setTimeout(checkDrain, 2000)
       }
     } else if (msg.type === 'error') {
       fail(msg.message ?? 'Streaming TTS failed')
@@ -235,7 +250,7 @@ export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
   }
 
   ws.onclose = () => {
-    if (!stopped && !finished && pendingSources <= 0) {
+    if (!stopped && !completed && pendingSources <= 0) {
       // Closed without a done frame — treat as completion if audio played.
       if (started) finish()
       else fail('Voice stream closed before audio')

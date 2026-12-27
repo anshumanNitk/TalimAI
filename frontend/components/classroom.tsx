@@ -426,9 +426,23 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
       }
     }
 
+    // Safety net: only fires if audio never starts (e.g. a silent hang), so a
+    // long explanation that is still being spoken is never skipped.
+    let stallTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      if (!cancelled) setAudioDone(true)
+    }, 15000)
+
     const handle = streamSpeak({
       text: segment.sage,
       languageCode: getStoredLanguage(),
+      onPlaybackStart: () => {
+        // Audio is actually playing — cancel the "never started" safety net so
+        // a long explanation is never cut off mid-sentence.
+        if (stallTimer) {
+          clearTimeout(stallTimer)
+          stallTimer = null
+        }
+      },
       onDone: () => {
         if (!cancelled) setAudioDone(true)
       },
@@ -438,14 +452,9 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
     })
     stopAudioRef.current = () => handle.stop()
 
-    // Safety net: never let a segment stall waiting for audio.
-    const stallTimer = setTimeout(() => {
-      if (!cancelled) setAudioDone(true)
-    }, 12000)
-
     return () => {
       cancelled = true
-      clearTimeout(stallTimer)
+      if (stallTimer) clearTimeout(stallTimer)
       handle.stop()
     }
   }, [phase, paused, pos.seg, segment.sage, lessonLoading])
@@ -460,11 +469,14 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
   // type the current segment (only once the audio for this segment is ready)
   useEffect(() => {
     if (phase !== 'lesson' || paused || typedDone || !audioReady) return
+    // Longer boards type faster so rich content appears promptly instead of
+    // crawling character by character.
+    const tick = total > 700 ? 8 : total > 400 ? 12 : TYPE_TICK_MS
     const id = setTimeout(() => {
       setPos((p) => ({ ...p, chars: p.chars + 1 }))
-    }, TYPE_TICK_MS)
+    }, tick)
     return () => clearTimeout(id)
-  }, [phase, paused, typedDone, pos.seg, pos.chars, audioReady])
+  }, [phase, paused, typedDone, pos.seg, pos.chars, audioReady, total])
 
   // Move to the next slide as soon as Sage finishes speaking — no artificial wait.
   useEffect(() => {
@@ -650,6 +662,8 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
           setAskPaused(false)
           setAskReply(null)
         }}
+        moduleId={moduleId}
+        moduleName={moduleName}
       />
     )
   }

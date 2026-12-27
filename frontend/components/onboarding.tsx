@@ -224,6 +224,8 @@ export function Onboarding({
       languageCode = local.language_code
     }
     try {
+      // A new domain means a new topic — drop the previous topic's chat memory.
+      resetSession()
       setIntentDomain(domain)
       if (domain === 'language') {
         if (languageCode) {
@@ -245,6 +247,7 @@ export function Onboarding({
   }
 
   function pickLanguage(code: string, label: string) {
+    resetSession()
     setChosenLanguage(code)
     // Persist the chosen language so Sage speaks and listens in it everywhere.
     setStoredLanguage(code)
@@ -256,6 +259,7 @@ export function Onboarding({
   }
 
   function pickTopic(domain: string, topicId: string, label: string) {
+    resetSession()
     setChosenTopic(topicId)
     const t: TrackId =
       domain === 'mathematics' ? 'maths' : domain === 'coding' ? 'coding' : 'public_speaking'
@@ -274,21 +278,14 @@ export function Onboarding({
   const [chatBusy, setChatBusy] = useState(false)
   const recorderRef = useRef<Recorder | null>(null)
   const stopAudioRef = useRef<(() => void) | null>(null)
-  // Persistent onboarding session so Sage remembers the conversation across
-  // refreshes and turns.
+  // A fresh onboarding session on every mount so a previous topic's chat
+  // memory never bleeds into a new onboarding run.
   const sessionIdRef = useRef<string>('')
   if (!sessionIdRef.current) {
+    const fresh = `onboarding-${Math.random().toString(36).slice(2, 10)}`
+    sessionIdRef.current = fresh
     if (typeof window !== 'undefined') {
-      const stored = window.localStorage.getItem('talim.onboarding.session')
-      if (stored) {
-        sessionIdRef.current = stored
-      } else {
-        const fresh = `onboarding-${Math.random().toString(36).slice(2, 10)}`
-        window.localStorage.setItem('talim.onboarding.session', fresh)
-        sessionIdRef.current = fresh
-      }
-    } else {
-      sessionIdRef.current = `onboarding-${Math.random().toString(36).slice(2, 10)}`
+      window.localStorage.setItem('talim.onboarding.session', fresh)
     }
   }
 
@@ -356,6 +353,37 @@ export function Onboarding({
       })
   }
 
+  /** Start a fresh teacher conversation so a previous topic's memory is dropped. */
+  function resetSession() {
+    const fresh = `onboarding-${Math.random().toString(36).slice(2, 10)}`
+    sessionIdRef.current = fresh
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('talim.onboarding.session', fresh)
+    }
+    setChatReply(null)
+  }
+
+  /** Route any learner utterance (typed or spoken) to the current beat. */
+  async function handleUtterance(raw: string) {
+    const text = raw.trim()
+    if (!text) return
+    if (beat === 'name') {
+      setName(text.slice(0, 24))
+      setChatText('')
+      next()
+    } else if (beat === 'track') {
+      setChatText('')
+      setIntentText(text)
+      await classifyIntent(text)
+    } else if (beat === 'goal') {
+      setChatText('')
+      setOriginalProblem(text)
+      next()
+    } else {
+      await sendChat(text)
+    }
+  }
+
   async function toggleMic() {
     if (listening) {
       setListening(false)
@@ -367,20 +395,7 @@ export function Onboarding({
         const result = await api.transcribe(blob, speakLang)
         const transcript = (result.transcript || '').trim()
         if (!transcript) return
-        // Route the spoken answer into the current onboarding beat so voice
-        // actually drives the flow (name, track, goal), not just chat.
-        if (beat === 'name') {
-          setName(transcript.slice(0, 24))
-          next()
-        } else if (beat === 'track') {
-          setIntentText(transcript)
-          await classifyIntent(transcript)
-        } else if (beat === 'goal') {
-          setOriginalProblem(transcript)
-          next()
-        } else {
-          await sendChat(transcript)
-        }
+        await handleUtterance(transcript)
       } catch {
         /* transcription failed — typing still works */
       }
@@ -457,6 +472,7 @@ export function Onboarding({
 
   useEffect(() => {
     if (!building) return
+    let cancelled = false
     const finishBuild = setTimeout(
       () => {
         const profile: Profile = {
@@ -466,29 +482,36 @@ export function Onboarding({
           goal,
           track,
         }
-        // Persist to the backend (best-effort; never block the UI on failure).
-        void api
-          .saveOnboarding({
-            name: profile.name,
-            avatar: profile.avatar,
-            level: profile.level,
-            goal: profile.goal,
-            track: profile.track,
-            description: originalProblem.trim(),
-            original_problem: originalProblem.trim() || null,
-            preferred_language: speakLang,
-            domain: intentDomain ?? undefined,
-            topic: chosenTopic ?? undefined,
-            language_code: chosenLanguage ?? undefined,
-          })
-          .catch(() => {
+        // Persist the profile BEFORE handing off to plan generation. The plan
+        // endpoint reads the saved profile, so firing this without awaiting
+        // caused plan generation to fail on the first attempt.
+        void (async () => {
+          try {
+            await api.saveOnboarding({
+              name: profile.name,
+              avatar: profile.avatar,
+              level: profile.level,
+              goal: profile.goal,
+              track: profile.track,
+              description: originalProblem.trim(),
+              original_problem: originalProblem.trim() || null,
+              preferred_language: speakLang,
+              domain: intentDomain ?? undefined,
+              topic: chosenTopic ?? undefined,
+              language_code: chosenLanguage ?? undefined,
+            })
+          } catch {
             /* backend may be offline during local UI work */
-          })
-        onDoneRef.current(profile)
+          }
+          if (!cancelled) onDoneRef.current(profile)
+        })()
       },
       3200,
     )
-    return () => clearTimeout(finishBuild)
+    return () => {
+      cancelled = true
+      clearTimeout(finishBuild)
+    }
   }, [building, name, avatar, level, goal, originalProblem, track, speakLang, intentDomain, chosenTopic, chosenLanguage])
 
   function next() {
@@ -613,7 +636,7 @@ export function Onboarding({
                   <form
                     onSubmit={(e) => {
                       e.preventDefault()
-                      void sendChat(chatText)
+                      void handleUtterance(chatText)
                     }}
                     className="flex items-center gap-1.5 border-2 border-border-strong bg-background/80 p-1.5"
                   >
@@ -787,7 +810,10 @@ export function Onboarding({
                                 key={d.id}
                                 selected={intentDomain === d.id}
                                 hint={d.hint}
-                                onClick={() => setIntentDomain(d.id)}
+                                onClick={() => {
+                                  resetSession()
+                                  setIntentDomain(d.id)
+                                }}
                               >
                                 <span className="font-display text-[11px] tracking-wide text-foreground uppercase">{d.name}</span>
                                 <span className="mt-1 block text-[13px] leading-relaxed text-muted">{d.desc}</span>

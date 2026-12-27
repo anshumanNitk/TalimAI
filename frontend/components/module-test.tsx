@@ -1,20 +1,15 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, Check, Clock, Play, RotateCcw, X } from 'lucide-react'
-import {
-  MODULE_TEST_XP,
-  ORDERING_FOOD_TEST,
-  TEST_SECONDS,
-  type TestQuestion,
-} from '@/lib/academy-data'
+import { ArrowRight, Check, Clock, Mic, RotateCcw, X } from 'lucide-react'
+import { MODULE_TEST_XP, TEST_SECONDS } from '@/lib/academy-data'
 import { Panel, PixelButton, SectionLabel, Tag } from '@/components/kit'
 import { api } from '@/lib/api'
+import { getStoredLanguage } from '@/lib/language'
+import { startRecording, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const WAVE_BARS = [6, 14, 9, 18, 11, 22, 8, 16, 12, 20, 7, 13, 17, 9, 15, 10, 19, 8, 14, 11]
-
-const hasKannada = (text: string) => /[\u0C80-\u0CFF]/.test(text)
 
 function formatTime(totalSeconds: number) {
   const m = Math.floor(Math.max(0, totalSeconds) / 60)
@@ -22,74 +17,140 @@ function formatTime(totalSeconds: number) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 }
 
-function isCorrect(question: TestQuestion, answer: string | undefined) {
-  if (!answer) return false
-  if (question.kind === 'choice') return Number(answer) === question.answer
-  const normalized = answer.trim().toLowerCase().replace(/ī/g, 'i')
-  return question.answers.some((a) => a.toLowerCase() === normalized)
+/** A question as returned by the backend module-test generator. */
+export interface GeneratedQuestion {
+  kind: 'choice' | 'type' | 'numeric' | 'code' | 'speech'
+  prompt: string
+  helper?: string | null
+  options?: string[]
+  answer_index?: number | null
+  answers?: string[]
+  placeholder?: string | null
+  expected_value?: number | null
+  tolerance?: number
+  starter_code?: string | null
+  language?: string | null
+  sample_answer?: string | null
 }
 
-function correctAnswerLabel(question: TestQuestion) {
-  if (question.kind === 'choice') {
-    const option = question.options[question.answer]
-    return option.roman ? `${option.label} · ${option.roman}` : option.label
+function isCorrect(q: GeneratedQuestion, answer: string | undefined): boolean {
+  if (answer === undefined || answer.trim() === '') return false
+  const norm = answer.trim().toLowerCase()
+  switch (q.kind) {
+    case 'choice':
+      return Number(answer) === (q.answer_index ?? -1)
+    case 'numeric': {
+      const n = Number(answer.trim())
+      if (Number.isNaN(n) || q.expected_value === null || q.expected_value === undefined) return false
+      return Math.abs(n - q.expected_value) <= (q.tolerance ?? 0.01)
+    }
+    case 'type':
+      return (q.answers ?? []).some((a) => a.trim().toLowerCase() === norm)
+    case 'code':
+    case 'speech':
+      return norm.length > 0
   }
-  return question.answers[0]
 }
 
-function OptionLabel({ label, className }: { label: string; className?: string }) {
-  return hasKannada(label) ? (
-    <span className={cn('font-kannada text-xl leading-snug md:text-2xl', className)}>{label}</span>
-  ) : (
-    <span className={cn('text-[15px] leading-snug md:text-base', className)}>{label}</span>
-  )
+function correctAnswerLabel(q: GeneratedQuestion): string {
+  switch (q.kind) {
+    case 'choice':
+      return q.options?.[q.answer_index ?? -1] ?? '—'
+    case 'numeric':
+      return q.expected_value !== null && q.expected_value !== undefined
+        ? String(q.expected_value)
+        : '—'
+    case 'type':
+      return q.answers?.[0] ?? '—'
+    case 'code':
+      return q.sample_answer ?? 'Any working solution'
+    case 'speech':
+      return q.sample_answer ?? 'Any clear spoken answer'
+  }
 }
 
 interface ModuleTestProps {
   onExit: () => void
   onComplete: () => void
   onReviewLesson: () => void
+  moduleId?: string | null
+  moduleName?: string | null
 }
 
-export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestProps) {
-  const questions = ORDERING_FOOD_TEST
+export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, moduleName }: ModuleTestProps) {
+  const [questions, setQuestions] = useState<GeneratedQuestion[]>([])
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [index, setIndex] = useState(0)
-  const [answers, setAnswers] = useState<Record<string, string>>({})
+  const [answers, setAnswers] = useState<Record<number, string>>({})
   const [secondsLeft, setSecondsLeft] = useState(TEST_SECONDS)
   const [submitted, setSubmitted] = useState(false)
-  const [playingAudio, setPlayingAudio] = useState<string | null>(null)
-  const [heard, setHeard] = useState<Record<string, boolean>>({})
+  const [recording, setRecording] = useState(false)
+  const recorderRef = useRef<Recorder | null>(null)
   const [backendScore, setBackendScore] = useState<{
     percentage: number
     verdict: string
     remarks?: string
   } | null>(null)
-  const audioTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // Generate the test for this module (domain-aware, never hardcoded).
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setLoadError(null)
+    void (async () => {
+      try {
+        const res = await api.generateModuleTest({
+          module_id: moduleId ?? null,
+          module_name: moduleName ?? null,
+          language: getStoredLanguage(),
+        })
+        if (cancelled) return
+        if (!res.questions?.length) {
+          setLoadError('Sage could not build a test for this module yet.')
+          return
+        }
+        setQuestions(res.questions)
+        setIndex(0)
+        setAnswers({})
+        setSecondsLeft(TEST_SECONDS)
+        setSubmitted(false)
+      } catch {
+        if (!cancelled) setLoadError('Could not reach Sage to build the test.')
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [moduleId, moduleName])
 
   // The timer is armed by the system the moment the test mounts — the learner cannot start or stop it.
   useEffect(() => {
-    if (submitted) return
+    if (submitted || loading || questions.length === 0) return
     if (secondsLeft <= 0) {
       finishTest()
       return
     }
     const id = setTimeout(() => setSecondsLeft((s) => s - 1), 1000)
     return () => clearTimeout(id)
-  }, [secondsLeft, submitted])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [secondsLeft, submitted, loading, questions.length])
 
   useEffect(() => {
     return () => {
-      if (audioTimer.current) clearTimeout(audioTimer.current)
+      recorderRef.current?.cancel()
     }
   }, [])
 
   const question = questions[index]
-  const answer = answers[question.id]
+  const answer = question ? answers[index] : undefined
   const answered = typeof answer === 'string' && answer.trim().length > 0
   const isLastQuestion = index === questions.length - 1
-  const correctCount = questions.filter((q) => isCorrect(q, answers[q.id])).length
-  const passed = correctCount >= 2
-  const pct = Math.round((correctCount / questions.length) * 100)
+  const correctCount = questions.filter((q, i) => isCorrect(q, answers[i])).length
+  const passed = questions.length > 0 && correctCount >= Math.ceil(questions.length * 0.6)
+  const pct = questions.length ? Math.round((correctCount / questions.length) * 100) : 0
   const timeLow = secondsLeft <= 15 && !submitted
 
   function resetTest() {
@@ -97,20 +158,31 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
     setAnswers({})
     setSecondsLeft(TEST_SECONDS)
     setSubmitted(false)
-    setPlayingAudio(null)
-    setHeard({})
+    setBackendScore(null)
   }
 
   /** Best-effort: submit the academy test to the backend for evaluation. */
   function submitToBackend() {
     void (async () => {
       try {
-        const attempt = await api.createAttempt({ assessment_id: 'academy-module-04', stage: 'academy' })
+        const attempt = await api.createAttempt({
+          assessment_id: `academy-${moduleId ?? 'module'}`,
+          stage: 'academy',
+        })
         await api.submitAttempt(attempt.attempt_id, {
-          answers: questions.map((q) => ({
-            assessment_item_id: q.id,
-            response_type: q.kind === 'choice' ? 'multiple_choice' : 'text',
-            text_response: answers[q.id] ?? '',
+          answers: questions.map((q, i) => ({
+            assessment_item_id: `q${i + 1}`,
+            response_type:
+              q.kind === 'choice'
+                ? 'multiple_choice'
+                : q.kind === 'numeric'
+                  ? 'numeric'
+                  : q.kind === 'code'
+                    ? 'code'
+                    : q.kind === 'speech'
+                      ? 'speech'
+                      : 'text',
+            text_response: answers[i] ?? '',
           })),
         })
         const sc = await api.getScorecard(attempt.attempt_id)
@@ -135,18 +207,70 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
     submitToBackend()
   }
 
-  function playAudio(q: Extract<TestQuestion, { kind: 'choice' }>) {
-    if (!q.audio) return
-    if (playingAudio) {
-      if (audioTimer.current) clearTimeout(audioTimer.current)
-      setPlayingAudio(null)
+  async function toggleSpeech() {
+    if (recording) {
+      setRecording(false)
+      const rec = recorderRef.current
+      recorderRef.current = null
+      if (!rec) return
+      try {
+        const blob = await rec.stop()
+        const result = await api.transcribe(blob, getStoredLanguage())
+        if (result.transcript) setAnswers((a) => ({ ...a, [index]: result.transcript }))
+      } catch {
+        /* voice failed — text input still works */
+      }
       return
     }
-    setPlayingAudio(q.id)
-    audioTimer.current = setTimeout(() => {
-      setPlayingAudio(null)
-      setHeard((h) => ({ ...h, [q.id]: true }))
-    }, 2100)
+    try {
+      recorderRef.current = await startRecording()
+      setRecording(true)
+    } catch {
+      /* mic unavailable */
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background bg-dither px-4">
+        <p className="font-display text-[11px] tracking-[0.14em] text-foreground uppercase">
+          Sage is building your module test…
+        </p>
+        <div className="flex gap-2" aria-hidden="true">
+          {[0, 1, 2].map((i) => (
+            <span
+              key={i}
+              className="size-2 animate-blink bg-primary"
+              style={{ animationDelay: `${i * 160}ms` }}
+            />
+          ))}
+        </div>
+        <PixelButton variant="ghost" size="sm" onClick={onExit}>
+          <X className="size-3.5" aria-hidden="true" />
+          Exit
+        </PixelButton>
+      </div>
+    )
+  }
+
+  if (loadError || questions.length === 0) {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background bg-dither px-4">
+        <Panel className="w-full max-w-md p-6 text-center">
+          <p className="text-[13px] leading-relaxed text-muted">
+            {loadError ?? 'No test questions available.'}
+          </p>
+          <div className="mt-4 flex justify-center gap-2">
+            <PixelButton size="sm" onClick={onReviewLesson}>
+              Review the lesson
+            </PixelButton>
+            <PixelButton variant="ghost" size="sm" onClick={onExit}>
+              Exit
+            </PixelButton>
+          </div>
+        </Panel>
+      </div>
+    )
   }
 
   return (
@@ -158,7 +282,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
             <span className="hidden sm:inline">Exit</span>
           </PixelButton>
           <span className="truncate font-display text-[10px] tracking-[0.1em] text-foreground uppercase">
-            Module 04 <span className="text-muted">· Test</span>
+            {moduleName ?? 'Module'} <span className="text-muted">· Test</span>
           </span>
         </div>
 
@@ -194,8 +318,8 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
               </div>
               <p className="mt-3 text-sm leading-relaxed text-muted">
                 {passed
-                  ? 'Ordering food is locked in. Sage added the module to your path.'
-                  : 'You need 2 of 3 to clear the module. Review the board and try once more.'}
+                  ? 'You cleared this module. Sage added it to your path.'
+                  : `You need ${Math.ceil(questions.length * 0.6)} of ${questions.length} to clear the module. Review the board and try once more.`}
               </p>
               {backendScore && (
                 <div className="mt-4 border-2 border-dashed border-border bg-background p-3 text-left">
@@ -215,9 +339,9 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
 
             <ul className="mt-6 flex flex-col gap-2">
               {questions.map((q, i) => {
-                const ok = isCorrect(q, answers[q.id])
+                const ok = isCorrect(q, answers[i])
                 return (
-                  <li key={q.id} className="flex items-start gap-3 border-2 border-border bg-background p-3">
+                  <li key={i} className="flex items-start gap-3 border-2 border-border bg-background p-3">
                     <span
                       className={cn(
                         'mt-0.5 flex size-5 shrink-0 items-center justify-center border-2',
@@ -282,9 +406,9 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
                 Question {index + 1} / {questions.length}
               </SectionLabel>
               <span className="flex gap-1" aria-hidden="true">
-                {questions.map((q, i) => (
+                {questions.map((_, i) => (
                   <span
-                    key={q.id}
+                    key={i}
                     className={cn(
                       'h-2 w-6 border',
                       i < index && 'border-accent bg-accent',
@@ -301,57 +425,18 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
             </h1>
             {question.helper && <p className="mt-2 text-sm leading-relaxed text-muted">{question.helper}</p>}
 
-            {question.kind === 'choice' && question.audio && (
-              <div className="mt-5 flex flex-wrap items-center gap-3 border-2 border-border bg-background p-3">
-                <PixelButton
-                  variant={playingAudio === question.id ? 'accent' : 'primary'}
-                  size="sm"
-                  onClick={() => playAudio(question)}
-                  aria-label={playingAudio === question.id ? 'Stop audio' : 'Play Kannada audio'}
-                >
-                  <Play className="size-3.5" aria-hidden="true" />
-                  {playingAudio === question.id ? 'Playing…' : 'Play audio'}
-                </PixelButton>
-                <span className="flex h-6 items-center gap-[3px]" aria-hidden="true">
-                  {WAVE_BARS.map((h, i) => (
-                    <span
-                      key={i}
-                      className={cn(
-                        'w-[3px] origin-center',
-                        playingAudio === question.id ? 'animate-eq bg-accent' : 'bg-border-strong',
-                      )}
-                      style={
-                        playingAudio === question.id
-                          ? { height: `${h}px`, animationDelay: `${i * 55}ms` }
-                          : { height: `${Math.max(4, h / 2)}px` }
-                      }
-                    />
-                  ))}
-                </span>
-                {heard[question.id] && (
-                  <span className="flex w-full flex-wrap items-baseline gap-x-3">
-                    <span className="font-kannada text-xl text-accent">{question.audio.kn}</span>
-                    <span className="text-sm text-muted">{question.audio.roman}</span>
-                  </span>
-                )}
-                {playingAudio !== question.id && !heard[question.id] && (
-                  <span className="text-xs text-muted">Listen once — then pick your answer.</span>
-                )}
-              </div>
-            )}
-
             <div className="mt-5">
-              {question.kind === 'choice' ? (
+              {question.kind === 'choice' && (
                 <div className="flex flex-col gap-2.5" role="radiogroup" aria-label="Answer options">
-                  {question.options.map((option, i) => {
+                  {(question.options ?? []).map((option, i) => {
                     const selected = answer === String(i)
                     return (
                       <button
-                        key={option.label}
+                        key={i}
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        onClick={() => setAnswers((a) => ({ ...a, [question.id]: String(i) }))}
+                        onClick={() => setAnswers((a) => ({ ...a, [index]: String(i) }))}
                         className={cn(
                           'flex cursor-pointer items-center gap-3 border-2 p-3 text-left transition-colors md:p-3.5',
                           selected
@@ -368,31 +453,106 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson }: ModuleTestPro
                         >
                           {selected ? <Check className="size-3.5" /> : String.fromCharCode(65 + i)}
                         </span>
-                        <span className="min-w-0">
-                          <OptionLabel label={option.label} className={selected ? 'text-foreground' : 'text-foreground'} />
-                          {option.roman && <span className="mt-1 block text-[13px] text-muted">{option.roman}</span>}
-                        </span>
+                        <span className="min-w-0 text-[15px] leading-snug text-foreground md:text-base">{option}</span>
                       </button>
                     )
                   })}
                 </div>
-              ) : (
+              )}
+
+              {question.kind === 'type' && (
                 <div className="border-2 border-border bg-background p-4 md:p-5">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-3">
-                    <span className="font-kannada text-2xl leading-none text-accent md:text-3xl">{question.blankBefore}</span>
-                    <label htmlFor="blank-answer" className="sr-only">
-                      Fill in the missing word
-                    </label>
-                    <input
-                      id="blank-answer"
-                      value={answer ?? ''}
-                      onChange={(e) => setAnswers((a) => ({ ...a, [question.id]: e.target.value }))}
-                      placeholder={question.placeholder}
-                      autoComplete="off"
-                      className="h-12 w-44 border-2 border-primary bg-surface px-3 text-center font-kannada text-2xl text-chalk placeholder:font-mono placeholder:text-xs placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary md:w-52"
-                    />
-                    <span className="font-kannada text-2xl leading-none text-accent md:text-3xl">{question.blankAfter}</span>
+                  <label htmlFor="type-answer" className="sr-only">
+                    Your answer
+                  </label>
+                  <input
+                    id="type-answer"
+                    value={answer ?? ''}
+                    onChange={(e) => setAnswers((a) => ({ ...a, [index]: e.target.value }))}
+                    placeholder={question.placeholder ?? 'Type your answer…'}
+                    autoComplete="off"
+                    className="h-12 w-full border-2 border-primary bg-surface px-3 text-[15px] text-chalk placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  />
+                </div>
+              )}
+
+              {question.kind === 'numeric' && (
+                <div className="border-2 border-border bg-background p-4 md:p-5">
+                  <label htmlFor="numeric-answer" className="sr-only">
+                    Your numeric answer
+                  </label>
+                  <input
+                    id="numeric-answer"
+                    value={answer ?? ''}
+                    onChange={(e) => setAnswers((a) => ({ ...a, [index]: e.target.value }))}
+                    placeholder={question.placeholder ?? 'Enter a number…'}
+                    inputMode="decimal"
+                    autoComplete="off"
+                    className="h-12 w-48 border-2 border-primary bg-surface px-3 text-center font-mono text-xl text-chalk placeholder:text-sm placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  />
+                </div>
+              )}
+
+              {question.kind === 'code' && (
+                <div className="border-2 border-border bg-background p-4 md:p-5">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
+                      {question.language ?? 'code'}
+                    </span>
                   </div>
+                  <label htmlFor="code-answer" className="sr-only">
+                    Your code
+                  </label>
+                  <textarea
+                    id="code-answer"
+                    value={answer ?? question.starter_code ?? ''}
+                    onChange={(e) => setAnswers((a) => ({ ...a, [index]: e.target.value }))}
+                    rows={8}
+                    spellCheck={false}
+                    className="w-full resize-y border-2 border-border-strong bg-screen p-3 font-mono text-[13px] leading-relaxed text-chalk focus:border-primary focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {question.kind === 'speech' && (
+                <div className="border-2 border-border bg-background p-4 md:p-5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PixelButton
+                      variant={recording ? 'accent' : 'primary'}
+                      size="sm"
+                      onClick={() => void toggleSpeech()}
+                    >
+                      <Mic className="size-3.5" aria-hidden="true" />
+                      {recording ? 'Stop & transcribe' : 'Speak your answer'}
+                    </PixelButton>
+                    <span className="flex h-6 items-center gap-[3px]" aria-hidden="true">
+                      {WAVE_BARS.map((h, i) => (
+                        <span
+                          key={i}
+                          className={cn(
+                            'w-[3px] origin-center',
+                            recording ? 'animate-eq bg-accent' : 'bg-border-strong',
+                          )}
+                          style={
+                            recording
+                              ? { height: `${h}px`, animationDelay: `${i * 55}ms` }
+                              : { height: `${Math.max(4, h / 2)}px` }
+                          }
+                        />
+                      ))}
+                    </span>
+                  </div>
+                  <label htmlFor="speech-answer" className="sr-only">
+                    Your spoken answer (transcript)
+                  </label>
+                  <textarea
+                    id="speech-answer"
+                    value={answer ?? ''}
+                    onChange={(e) => setAnswers((a) => ({ ...a, [index]: e.target.value }))}
+                    rows={3}
+                    placeholder="Speak, or type what you would say…"
+                    className="mt-3 w-full resize-none border-2 border-border-strong bg-screen p-3 text-[14px] leading-relaxed text-chalk placeholder:text-muted focus:border-primary focus:outline-none"
+                  />
                 </div>
               )}
             </div>

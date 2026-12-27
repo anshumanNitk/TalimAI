@@ -1,20 +1,58 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, Clock, Mic, RotateCcw, SendHorizontal, Trophy, X } from 'lucide-react'
 import type { Profile } from '@/lib/academy-data'
 import type { GymDefinitionView, GymSituation } from '@/lib/api'
 import { Equalizer, Panel, PixelButton, SageFace, SectionLabel, Tag } from '@/components/kit'
 import { LanguageSelect } from '@/components/language-select'
+import { QuadraticPlot, formatQuadratic } from '@/components/quadratic-plot'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { startRecording, type Recorder } from '@/lib/voice'
+import { startRecording, streamSpeak, type Recorder } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 function formatTime(totalSeconds: number) {
   const m = Math.floor(Math.max(0, totalSeconds) / 60)
   const s = Math.max(0, totalSeconds) % 60
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+let messageSeq = 0
+function nextId() {
+  messageSeq += 1
+  return `m${messageSeq}`
+}
+
+interface ChatMessage {
+  id: string
+  role: 'npc' | 'learner'
+  text: string
+}
+
+/** Fallback opening line when the Teacher agent is unreachable. */
+function localOpener(situation: GymSituation) {
+  return situation.scenario?.trim() || situation.task?.trim() || situation.title
+}
+
+/** Which interaction the situation's playground calls for. */
+type GymMode = 'coding' | 'maths' | 'conversation'
+
+function gymMode(situation: GymSituation): GymMode {
+  const t = situation.playground?.playground_type ?? 'general'
+  if (t === 'coding_editor') return 'coding'
+  if (t === 'math_graphical' || t === 'math_numerical') return 'maths'
+  return 'conversation'
+}
+
+/** Read numeric coefficients from a situation's initial_data (with safe defaults). */
+function readCoeffs(situation: GymSituation): { a: number; b: number; c: number } {
+  const data = situation.playground?.initial_data ?? {}
+  const num = (key: string, fallback: number) => {
+    const v = data[key]
+    return typeof v === 'number' && Number.isFinite(v) ? v : fallback
+  }
+  return { a: num('a', 1), b: num('b', 0), c: num('c', -4) }
 }
 
 interface GymSituationViewProps {
@@ -25,15 +63,18 @@ interface GymSituationViewProps {
 }
 
 /**
- * Renders a backend-generated Gym: its situations, the selected situation's
- * scenario/task, playground configuration and assessment instructions.
- * Private evaluation data is never sent to the browser.
+ * Renders a backend-generated Gym as a live, spoken situation: the NPC (played
+ * by the Teacher agent) opens the scene, reacts to what the learner says and
+ * keeps the conversation going — like an interview or role-play rather than a
+ * form. Private evaluation data is never sent to the browser.
  */
 export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituationViewProps) {
   const [situationIndex, setSituationIndex] = useState(0)
   const [input, setInput] = useState('')
   const [micOn, setMicOn] = useState(false)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
   const [answers, setAnswers] = useState<string[]>([])
+  const [npcThinking, setNpcThinking] = useState(false)
   const [finished, setFinished] = useState(false)
   const [showScorecard, setShowScorecard] = useState(false)
   const [secondsLeft, setSecondsLeft] = useState(
@@ -47,12 +88,32 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
     gymCleared?: boolean
   } | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  const [restartNonce, setRestartNonce] = useState(0)
+  const [code, setCode] = useState('')
+  const [mathGuess, setMathGuess] = useState<[number, number] | null>(null)
+  const [mathRevealed, setMathRevealed] = useState(false)
   const recorderRef = useRef<Recorder | null>(null)
   const sessionIdRef = useRef(`gym-${Math.random().toString(36).slice(2, 10)}`)
+  const stopAudioRef = useRef<(() => void) | null>(null)
+  const startedKeyRef = useRef<string>('')
+  const transcriptRef = useRef<HTMLDivElement | null>(null)
 
   const situation: GymSituation | undefined = gym.situations[situationIndex]
   const assessment = situation?.assessment ?? null
   const timerSeconds = assessment?.time_limit_seconds ?? 180
+  const situationKey = situation ? `${gym.id}:${situation.id}:${restartNonce}` : ''
+  const mode: GymMode = situation ? gymMode(situation) : 'conversation'
+  const coeffs = situation ? readCoeffs(situation) : { a: 1, b: 0, c: -4 }
+  const mathTip = { x: -coeffs.b / (2 * coeffs.a), y: coeffs.c - (coeffs.b * coeffs.b) / (4 * coeffs.a) }
+
+  // Seed the code editor from the situation's starter code when it changes.
+  useEffect(() => {
+    if (!situation) return
+    const starter = situation.playground?.initial_data?.starter_code
+    setCode(typeof starter === 'string' ? starter : '')
+    setMathGuess(null)
+    setMathRevealed(false)
+  }, [situation])
 
   useEffect(() => {
     setSecondsLeft(timerSeconds)
@@ -69,8 +130,73 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [secondsLeft, finished])
 
+  // Stop any NPC speech when the view unmounts.
+  useEffect(() => {
+    return () => {
+      stopAudioRef.current?.()
+    }
+  }, [])
+
+  // Keep the newest message in view.
+  useEffect(() => {
+    const el = transcriptRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [messages, npcThinking])
+
+  const speakNpc = useCallback((text: string) => {
+    stopAudioRef.current?.()
+    const handle = streamSpeak({
+      text,
+      languageCode: getStoredLanguage(),
+      onError: () => {
+        /* speech is a nice-to-have; the text is already on screen */
+      },
+    })
+    stopAudioRef.current = () => handle.stop()
+  }, [])
+
+  const pushNpc = useCallback(
+    (text: string) => {
+      setMessages((prev) => [...prev, { id: nextId(), role: 'npc', text }])
+      speakNpc(text)
+    },
+    [speakNpc],
+  )
+
+  const startConversation = useCallback(async () => {
+    if (!situation) return
+    setMessages([])
+    setNpcThinking(true)
+    try {
+      const res = await api.teacherTurn({
+        session_id: sessionIdRef.current,
+        message:
+          'Begin the situation now. Greet me in character and ask your first question.',
+        language: getStoredLanguage(),
+        stage: 'gym',
+        gym_id: gym.id,
+        situation_id: situation.id,
+      })
+      const text = res.text?.trim()
+      pushNpc(text || localOpener(situation))
+    } catch {
+      pushNpc(localOpener(situation))
+    } finally {
+      setNpcThinking(false)
+    }
+  }, [gym.id, situation, pushNpc])
+
+  // Open the scene once per situation.
+  useEffect(() => {
+    if (!situation || !situationKey) return
+    if (startedKeyRef.current === situationKey) return
+    startedKeyRef.current = situationKey
+    void startConversation()
+  }, [situationKey, situation, startConversation])
+
   function endRound() {
     setMicOn(false)
+    stopAudioRef.current?.()
     setFinished(true)
     setShowScorecard(true)
     void submitAttempt()
@@ -86,11 +212,23 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
         gym_id: gym.id,
         situation_id: situation.id,
       })
+      // Build the answer list from the domain-specific interaction.
+      const collected: { response_type: string; text_response: string }[] = []
+      if (mode === 'coding') {
+        collected.push({ response_type: 'code', text_response: code })
+      } else if (mode === 'maths') {
+        collected.push({
+          response_type: 'numeric',
+          text_response: mathGuess ? `${mathGuess[0]}, ${mathGuess[1]}` : '',
+        })
+      } else {
+        for (const text of answers) collected.push({ response_type: 'text', text_response: text })
+      }
       const result = await api.submitAttempt(attempt.attempt_id, {
-        answers: answers.map((text, i) => ({
+        answers: collected.map((a, i) => ({
           assessment_item_id: assessment.items[i]?.id ?? `answer-${i}`,
-          response_type: 'text',
-          text_response: text,
+          response_type: a.response_type,
+          text_response: a.text_response,
         })),
         hints_used: 0,
       })
@@ -120,13 +258,14 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
 
   async function send() {
     const text = input.trim()
-    if (!text || finished) return
+    if (!text || finished || npcThinking) return
     setInput('')
     setMicOn(false)
+    setMessages((prev) => [...prev, { id: nextId(), role: 'learner', text }])
     setAnswers((prev) => [...prev, text])
-    // Ask the Teacher agent (stage=gym) for the NPC's next line.
+    setNpcThinking(true)
     try {
-      await api.teacherTurn({
+      const res = await api.teacherTurn({
         session_id: sessionIdRef.current,
         message: text,
         language: getStoredLanguage(),
@@ -134,8 +273,12 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
         gym_id: gym.id,
         situation_id: situation?.id,
       })
+      const reply = res.text?.trim()
+      if (reply) pushNpc(reply)
     } catch {
       /* backend offline — the answer is still recorded locally */
+    } finally {
+      setNpcThinking(false)
     }
   }
 
@@ -164,6 +307,8 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   }
 
   function replay() {
+    stopAudioRef.current?.()
+    setMessages([])
     setAnswers([])
     setInput('')
     setMicOn(false)
@@ -171,6 +316,14 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
     setFinished(false)
     setShowScorecard(false)
     setSecondsLeft(timerSeconds)
+    setMathGuess(null)
+    setMathRevealed(false)
+    const starter = situation?.playground?.initial_data?.starter_code
+    setCode(typeof starter === 'string' ? starter : '')
+    startedKeyRef.current = ''
+    sessionIdRef.current = `gym-${Math.random().toString(36).slice(2, 10)}`
+    // Bump the nonce so the opening effect re-runs and re-opens the scene.
+    setRestartNonce((n) => n + 1)
   }
 
   const passed = backendScore ? backendScore.verdict === 'pass' : false
@@ -278,10 +431,10 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
             </Panel>
           ) : (
             <>
-              {/* Situation details */}
+              {/* Scene brief — compact context, not a form */}
               <Panel className="p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <SectionLabel>Challenge</SectionLabel>
+                  <SectionLabel>Scene</SectionLabel>
                   <Tag tone="muted">{situation.difficulty}</Tag>
                 </div>
                 <h2 className="mt-2 font-display text-[13px] leading-relaxed text-foreground uppercase">
@@ -289,83 +442,180 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
                 </h2>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-muted">{situation.scenario}</p>
                 <div className="mt-3 border-l-4 border-primary bg-background px-3 py-2">
-                  <p className="font-display text-[9px] tracking-[0.14em] text-primary uppercase">Your task</p>
+                  <p className="font-display text-[9px] tracking-[0.14em] text-primary uppercase">Your goal</p>
                   <p className="mt-1 text-[13px] leading-relaxed text-foreground">{situation.task}</p>
                 </div>
                 {assessment && (
-                  <div className="mt-3 border-t-2 border-dashed border-border pt-3">
-                    <p className="font-display text-[9px] tracking-[0.14em] text-muted uppercase">
-                      Assessment · {assessment.title}
-                    </p>
-                    {assessment.instructions && (
-                      <p className="mt-1 text-[12px] leading-relaxed text-muted">{assessment.instructions}</p>
+                  <div className="mt-3 flex flex-wrap gap-2 border-t-2 border-dashed border-border pt-3">
+                    <Tag tone="muted">Pass {Math.round(assessment.pass_score * 100)}%</Tag>
+                    <Tag tone="muted">Max hints {assessment.max_hints}</Tag>
+                    {assessment.time_limit_seconds && (
+                      <Tag tone="muted">{assessment.time_limit_seconds}s</Tag>
                     )}
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      <Tag tone="muted">Pass {Math.round(assessment.pass_score * 100)}%</Tag>
-                      <Tag tone="muted">Max hints {assessment.max_hints}</Tag>
-                      {assessment.time_limit_seconds && (
-                        <Tag tone="muted">{assessment.time_limit_seconds}s</Tag>
-                      )}
-                    </div>
                   </div>
-                )}
-                {situation.playground && (
-                  <p className="mt-3 font-display text-[9px] tracking-[0.12em] text-muted uppercase">
-                    Playground · {situation.playground.playground_type}
-                  </p>
                 )}
               </Panel>
 
-              {/* Answer area */}
-              {!finished ? (
+              {/* Domain-specific interaction */}
+              {!finished && mode === 'coding' && (
                 <Panel className="p-4">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <SectionLabel>Code editor</SectionLabel>
+                    <Tag tone="primary">Coding gym</Tag>
+                  </div>
+                  <p className="mt-2 text-[13px] leading-relaxed text-muted">
+                    Write your solution below. Sage will review it when you finish.
+                  </p>
+                  <label htmlFor="gym-code" className="sr-only">
+                    Your code
+                  </label>
+                  <textarea
+                    id="gym-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value)}
+                    rows={10}
+                    spellCheck={false}
+                    placeholder="Write your code here…"
+                    className="mt-3 w-full resize-y border-2 border-border-strong bg-screen p-3 font-mono text-[13px] leading-relaxed text-chalk placeholder:text-muted focus:border-primary focus:outline-none"
+                  />
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <PixelButton size="sm" onClick={endRound} disabled={!code.trim()}>
+                      <Check className="size-3.5" aria-hidden="true" />
+                      Submit solution
+                    </PixelButton>
+                    <PixelButton variant="ghost" size="sm" onClick={replay}>
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      Restart
+                    </PixelButton>
+                  </div>
+                </Panel>
+              )}
+
+              {!finished && mode === 'maths' && (
+                <Panel className="p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <SectionLabel>Graph board</SectionLabel>
+                    <Tag tone="primary">Maths gym</Tag>
+                  </div>
+                  <p className="mt-2 font-display text-lg leading-relaxed text-primary">
+                    {formatQuadratic(coeffs.a, coeffs.b, coeffs.c)}
+                  </p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-muted">
+                    {mathRevealed
+                      ? `The turning point is (${mathTip.x}, ${mathTip.y}).`
+                      : 'Tap the grid where you think the turning point sits.'}
+                  </p>
+                  <div className="mt-3">
+                    <QuadraticPlot
+                      a={coeffs.a}
+                      b={coeffs.b}
+                      c={coeffs.c}
+                      extra={null}
+                      guess={mathGuess}
+                      picking={!mathRevealed}
+                      onPick={(x, y) => {
+                        if (!mathRevealed) setMathGuess([x, y])
+                      }}
+                    />
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <PixelButton
+                      size="sm"
+                      onClick={() => setMathRevealed(true)}
+                      disabled={!mathGuess || mathRevealed}
+                    >
+                      <Check className="size-3.5" aria-hidden="true" />
+                      Check answer
+                    </PixelButton>
+                    <PixelButton size="sm" onClick={endRound} disabled={!mathGuess}>
+                      Finish situation
+                    </PixelButton>
+                    <PixelButton variant="ghost" size="sm" onClick={replay}>
+                      <RotateCcw className="size-3.5" aria-hidden="true" />
+                      Restart
+                    </PixelButton>
+                  </div>
+                </Panel>
+              )}
+
+              {/* Live conversation */}
+              {!finished && mode === 'conversation' && (
+                <Panel className="flex min-h-0 flex-col p-0">
+                  <div className="flex items-center gap-2.5 border-b-2 border-border bg-surface-2 px-4 py-3">
                     <SageFace size="sm" />
-                    <div>
-                      <SectionLabel>Sage</SectionLabel>
-                      <p className="mt-1 text-[13px] leading-relaxed text-foreground">
-                        {situation.task}
+                    <div className="min-w-0">
+                      <SectionLabel>Live situation</SectionLabel>
+                      <p className="mt-0.5 truncate text-[12px] leading-relaxed text-muted">
+                        {npcThinking ? 'They are responding…' : 'Reply naturally — type or speak.'}
                       </p>
                     </div>
                   </div>
 
-                  {answers.length > 0 && (
-                    <ul className="mt-3 flex flex-col gap-2">
-                      {answers.map((a, i) => (
-                        <li
-                          key={i}
-                          className="flex items-start gap-2 border-2 border-accent/60 bg-background px-2.5 py-2"
-                        >
-                          <span className="font-display text-[8px] tracking-[0.14em] text-accent uppercase">
-                            {profile.name}
-                          </span>
-                          <p className="min-w-0 text-[13px] leading-relaxed text-foreground">{a}</p>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  <div
+                    ref={transcriptRef}
+                    className="flex max-h-[46vh] min-h-[220px] flex-col gap-3 overflow-y-auto px-4 py-4"
+                    aria-live="polite"
+                  >
+                    {messages.map((msg) =>
+                      msg.role === 'npc' ? (
+                        <div key={msg.id} className="flex items-start gap-2.5">
+                          <SageFace size="sm" />
+                          <div className="min-w-0 max-w-[85%] border-2 border-border-strong bg-surface px-3 py-2">
+                            <p className="font-display text-[8px] tracking-[0.14em] text-primary uppercase">
+                              In the scene
+                            </p>
+                            <p className="mt-1 text-[13px] leading-relaxed text-foreground">{msg.text}</p>
+                          </div>
+                        </div>
+                      ) : (
+                        <div key={msg.id} className="flex justify-end">
+                          <div className="min-w-0 max-w-[85%] border-2 border-accent/60 bg-background px-3 py-2">
+                            <p className="font-display text-[8px] tracking-[0.14em] text-accent uppercase">
+                              {profile.name}
+                            </p>
+                            <p className="mt-1 text-[13px] leading-relaxed text-foreground">{msg.text}</p>
+                          </div>
+                        </div>
+                      ),
+                    )}
+
+                    {npcThinking && (
+                      <div className="flex items-start gap-2.5">
+                        <SageFace size="sm" />
+                        <div className="flex items-center gap-1.5 border-2 border-border-strong bg-surface px-3 py-2.5">
+                          {[0, 1, 2].map((i) => (
+                            <span
+                              key={i}
+                              className="size-1.5 animate-blink bg-primary"
+                              style={{ animationDelay: `${i * 160}ms` }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   <form
                     onSubmit={(e) => {
                       e.preventDefault()
                       void send()
                     }}
-                    className="mt-3 flex items-center gap-1.5 border-2 border-border-strong bg-background p-1.5"
+                    className="flex items-center gap-1.5 border-t-2 border-border bg-background p-2"
                   >
                     <label htmlFor="gym-situation-reply" className="sr-only">
-                      Your answer
+                      Your reply
                     </label>
                     <input
                       id="gym-situation-reply"
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
-                      placeholder={micOn ? 'Listening…' : 'Type or speak your answer…'}
+                      placeholder={micOn ? 'Listening…' : 'Say your reply…'}
                       className="h-9 min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground placeholder:text-muted focus:outline-none"
                     />
                     <button
                       type="button"
                       onClick={() => void toggleVoice()}
-                      aria-label={micOn ? 'Stop voice input' : 'Speak your answer'}
+                      aria-label={micOn ? 'Stop voice input' : 'Speak your reply'}
                       aria-pressed={micOn}
                       className={cn(
                         'flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 transition-colors',
@@ -382,33 +632,35 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
                     </button>
                     <button
                       type="submit"
-                      disabled={!input.trim()}
-                      aria-label="Send your answer"
+                      disabled={!input.trim() || npcThinking}
+                      aria-label="Send your reply"
                       className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground disabled:pointer-events-none disabled:opacity-40"
                     >
                       <SendHorizontal className="size-4" aria-hidden="true" />
                     </button>
                   </form>
 
-                  <div className="mt-3 flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-2 border-t-2 border-border px-4 py-3">
                     <PixelButton size="sm" onClick={endRound} disabled={answers.length === 0}>
                       <Check className="size-3.5" aria-hidden="true" />
                       Finish situation
                     </PixelButton>
                     <PixelButton variant="ghost" size="sm" onClick={replay}>
                       <RotateCcw className="size-3.5" aria-hidden="true" />
-                      Reset
+                      Restart
                     </PixelButton>
                   </div>
                 </Panel>
-              ) : (
+              )}
+
+              {finished && (
                 <Panel className="p-4">
                   <div className="flex items-center gap-2.5">
                     <SageFace size="sm" />
                     <div>
-                      <SectionLabel>Sage</SectionLabel>
+                      <SectionLabel>In the scene</SectionLabel>
                       <p className="mt-1 text-[13px] leading-relaxed text-foreground">
-                        {submitting ? 'Checking your answer…' : 'Here is what I heard.'}
+                        {submitting ? 'Checking how you handled it…' : 'Here is how you handled it.'}
                       </p>
                     </div>
                   </div>

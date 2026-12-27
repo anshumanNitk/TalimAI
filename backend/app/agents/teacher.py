@@ -29,6 +29,7 @@ from app.repositories import memory_repo as repo
 from app.schemas import memory as m
 from app.schemas.agent_io import (
     LessonDraft,
+    ModuleTestDraft,
     TeacherBoardBlock,
     TeacherDraft,
     TeacherResponse,
@@ -64,9 +65,19 @@ _STAGE_INSTRUCTIONS: dict[str, str] = {
         "Ask a short question to check understanding."
     ),
     "gym": (
-        "You are guiding a practical Gym situation. Stay in the scenario, play the NPC "
-        "where appropriate, and follow the Gym hint policy. Do not reveal hidden "
-        "evaluation rules or expected answers."
+        "You are running a live, spoken Gym situation — like a real interview or "
+        "role-play. Stay fully in character as the person the learner is facing "
+        "(interviewer, shopkeeper, examiner, colleague, etc.) based on the situation. "
+        "Open with a natural line that sets the scene, then respond to what the learner "
+        "actually says: react, ask a natural follow-up question, and keep the "
+        "conversation going one turn at a time. Never break character, never list "
+        "rubric items, and never reveal hidden evaluation rules or expected answers. "
+        "Keep each reply to 1-3 short spoken sentences. "
+        "Match the domain: for coding, act like a code reviewer or pair-programmer "
+        "asking about the learner's approach and edge cases; for mathematics, act like "
+        "a tutor walking through the equation or graph step by step; for public "
+        "speaking, act like an interviewer or audience member asking the learner to "
+        "speak; for languages, act like a native speaker in a real-life scene."
     ),
     "championship": (
         "You are presenting the final Championship challenge, which is a harder or "
@@ -94,6 +105,10 @@ def _system_prompt(
         "across onboarding, Academy, Gym and Championship.",
         _STAGE_INSTRUCTIONS.get(inp.stage, ""),
         "Respond in the learner's preferred language unless they ask otherwise.",
+        "LANGUAGE RULE: when the learner is learning a language, write explanations, "
+        "scenarios and instructions in ENGLISH. Only the target-language phrases, "
+        "vocabulary and example sentences (the manuscript) should be in the target "
+        "language. Never write whole explanations in the target language.",
         "You may optionally request ONE learner-facing UI tool from the registry below, "
         "or none if a tool would not help. Never invent tool IDs or UI code.",
         "You do not finalise scores, set pass/fail, unlock Gyms or award badges.",
@@ -309,7 +324,8 @@ class Teacher:
             ),
             "language": (
                 "Teach real phrases and patterns. Use 'rule' blocks for the pattern "
-                "and 'bullets' for examples in the target language."
+                "and 'bullets' for examples. Put the target-language phrase in the "
+                "phrase itself, but explain it in English."
             ),
             "public_speaking": (
                 "Teach delivery technique with concrete example lines. Use 'rule' "
@@ -317,24 +333,38 @@ class Teacher:
             ),
         }.get(domain, "Use clear, concrete examples.")
 
+        # For the language track the learner is learning a target language, but
+        # explanations, notes and scenarios must stay in English — only the
+        # target-language phrases/vocabulary are written in that language.
+        language_rule = (
+            "- LANGUAGE RULE (important): write ALL explanations, notes, scenarios, "
+            "instructions and 'sage' speech in ENGLISH. Only the target-language "
+            "phrases, vocabulary and example sentences (the manuscript) should be in "
+            f"the target language ({language}). Never write whole explanations in the "
+            "target language.\n"
+            if domain == "language"
+            else "- Write explanations in English.\n"
+        )
+
         system = (
             "You are Sage, the learner's teacher in Talim. Create a rich, detailed live "
             "lesson as JSON matching the schema.\n"
             "Rules:\n"
-            "- 5 to 7 segments. Each segment has one 'sage' line (what Sage says aloud) "
-            "and 2 to 4 board blocks.\n"
-            "- Board block kinds: kicker (small label), title, note, rule, eq (formula), "
-            "code (snippet), bullets (items: list of strings), facts (items: list of "
-            "{label, value} objects).\n"
+            "- 6 to 8 segments. Each segment has one 'sage' line (what Sage says aloud) "
+            "and 3 to 5 board blocks.\n"
+            "- Board block kinds: kicker (small label), title, note (a full explanatory "
+            "sentence or two), rule (a key rule/pattern), eq (formula), code (snippet), "
+            "bullets (items: list of strings), facts (items: list of {label, value} objects).\n"
             "- Teach one concept step by step, with a concrete worked example and a short check question.\n"
             f"- Domain guidance: {domain_guidance}\n"
-            "- Use the learner's preferred language for explanations; include the target "
-            "language examples where relevant.\n"
+            f"{language_rule}"
             "- Do not invent facts about the learner. Keep it focused and practical.\n"
-            "- Each 'sage' line should be 2-3 full sentences (about 35-55 words) that "
+            "- Each 'sage' line should be 3-4 full sentences (about 55-80 words) that "
             "explain the idea clearly and warmly — enough detail to actually teach, not a "
-            "one-liner. Board blocks should be informative: titles <= 8 words, notes <= 30 "
-            "words, up to 4 bullets of <= 12 words each.\n"
+            "one-liner. Board blocks should be informative and descriptive: titles <= 8 "
+            "words, notes 20-40 words (full sentences, not fragments), up to 5 bullets of "
+            "<= 14 words each. Include at least one 'note' block per segment with real "
+            "explanatory text.\n"
             f"- Learner: name={persona.name if persona else 'learner'}; domain={domain}; "
             f"topic={topic}; goal={goal}; preferred_language={language}.\n"
             f"- Module: {resolved_name or module_id or 'current module'}.\n"
@@ -348,6 +378,120 @@ class Teacher:
                 ("human", f"Create the lesson for module: {resolved_name or module_id or topic}."),
             ],
             LessonDraft,
+            max_tokens=4096,
+        )
+
+    # -- module test generation -------------------------------------------
+
+    async def generate_module_test(
+        self,
+        session: AsyncSession,
+        *,
+        user_id: str,
+        module_id: str | None = None,
+        module_name: str | None = None,
+        language: str = "English",
+    ) -> ModuleTestDraft:
+        """Generate a module test for the learner's current module.
+
+        Questions are generated from the module's real topic and objectives and
+        use the tool that fits the domain: code editor for coding, numeric /
+        equation answers for maths, spoken answers for public speaking, and
+        conversational multiple-choice for languages.
+        """
+        persona = await repo.get_user_profile(session, user_id)
+        curriculum = await repo.get_latest_curriculum_for_user(session, user_id)
+        original_problem = await repo.get_original_problem(session, user_id)
+
+        domain = persona.learning_domain if persona else "general"
+        topic = persona.learning_topic if persona else ""
+        goal = curriculum.goal if curriculum else (persona.goals[0] if persona and persona.goals else "")
+
+        resolved_name = module_name
+        resolved_desc = ""
+        objectives: list[str] = []
+        if curriculum is not None:
+            module = None
+            if module_id:
+                module = next((m for m in curriculum.modules if m.id == module_id), None)
+            if module is None:
+                module = next((m for m in curriculum.modules if m.name == module_name), None)
+            if module is None and curriculum.modules:
+                module = sorted(curriculum.modules, key=lambda m: m.order)[0]
+            if module is not None:
+                resolved_name = resolved_name or module.name
+                resolved_desc = module.description
+                subs = {s.id: s for s in curriculum.subtopics}
+                for sid in module.subtopic_ids:
+                    sub = subs.get(sid)
+                    if sub:
+                        objectives.extend(o.description for o in sub.learning_objectives)
+
+        # Domain-specific question kinds + tool guidance.
+        domain_rules = {
+            "coding": (
+                "Use kind='code' for at least 2 of the 3 questions: give a short "
+                "starter_code and a clear prompt asking the learner to write or fix "
+                "code. Use kind='choice' for the remaining concept question. "
+                "Set language to 'python' or 'javascript'."
+            ),
+            "mathematics": (
+                "Use kind='numeric' for at least 2 of the 3 questions (set "
+                "expected_value and tolerance) and kind='choice' for the remaining "
+                "concept question. Prompts should ask the learner to compute a value "
+                "from the module's equations/graphs."
+            ),
+            "public_speaking": (
+                "Use kind='speech' for at least 2 of the 3 questions: the learner "
+                "answers aloud, so give a realistic speaking prompt and a "
+                "sample_answer. Use kind='choice' for the remaining concept question."
+            ),
+            "language": (
+                "Use kind='choice' for 2 questions (conversational options in the "
+                "target language with the answer_index set) and kind='type' for 1 "
+                "question (fill in the missing word/phrase). Keep prompts in English "
+                "and the target-language phrases in the target language."
+            ),
+        }.get(domain, "Use kind='choice' for all questions.")
+
+        language_rule = (
+            "- LANGUAGE RULE: write prompts, helpers and explanations in ENGLISH. "
+            f"Only the target-language phrases/options are in {language}.\n"
+            if domain == "language"
+            else "- Write prompts and helpers in English.\n"
+        )
+
+        system = (
+            "You are Sage, the learner's teacher in Talim. Create a short module test "
+            "as JSON matching the schema.\n"
+            "Rules:\n"
+            "- Exactly 3 questions, all about THIS module's topic and objectives.\n"
+            "- Never reuse generic questions — every question must be specific to the "
+            "module below.\n"
+            f"- Domain tool rule: {domain_rules}\n"
+            f"{language_rule}"
+            "- For kind='choice': provide 3-4 options and set answer_index (0-based).\n"
+            "- For kind='type': provide accepted answers in 'answers' (lowercase).\n"
+            "- For kind='numeric': set expected_value and a small tolerance.\n"
+            "- For kind='code': provide starter_code and language.\n"
+            "- For kind='speech': provide a sample_answer.\n"
+            "- Do not invent facts about the learner.\n"
+            f"- Learner: name={persona.name if persona else 'learner'}; domain={domain}; "
+            f"topic={topic}; goal={goal}; preferred_language={language}.\n"
+            f"- Module: {resolved_name or module_id or 'current module'}.\n"
+            f"- Module description: {resolved_desc or 'not provided'}.\n"
+            f"- Learning objectives: {', '.join(objectives) if objectives else 'not provided'}.\n"
+            f"- Original problem: {original_problem.raw_description if original_problem else 'not provided'}."
+        )
+        return self._sarvam.invoke_structured(
+            [
+                ("system", system),
+                (
+                    "human",
+                    f"Create the module test for: {resolved_name or module_id or topic}.",
+                ),
+            ],
+            ModuleTestDraft,
             max_tokens=4096,
         )
 

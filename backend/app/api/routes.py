@@ -37,6 +37,7 @@ from app.services.auth_service import get_auth_service, hash_password, verify_pa
 from app.services.curriculum_view import build_curriculum_view, build_gyms_view
 from app.services.progression_service import ProgressionService
 from app.services.prism_service import get_prism_service
+from app.services.reset_service import reset_all_data, reset_learner_data
 from app.services.translate_service import get_translate_service
 from app.services.tts_stream_service import get_tts_stream_service
 from app.services.voice_service import VoiceService, get_voice_service
@@ -192,6 +193,26 @@ async def me(
 
 
 # ---------------------------------------------------------------------------
+# Demo reset (no learner data is retained between page loads)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/reset")
+async def reset_demo_data(
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Wipe all learner data so a refresh starts from a clean slate.
+
+    Called by the frontend on page load. This is a demo-only endpoint: it
+    guarantees one browser never sees another browser's profile, curriculum or
+    progress, and that stale memory never leaks into a new session.
+    """
+    await reset_all_data(db)
+    await db.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
 # Onboarding / profile
 # ---------------------------------------------------------------------------
 
@@ -209,6 +230,16 @@ async def save_onboarding(
         domain = body.domain
     if body.topic:
         topic = body.topic
+
+    # If the learner is switching to a different domain/topic, wipe their old
+    # learning data first so the previous topic's curriculum, progress and
+    # conversation memory never bleed into the new one.
+    previous = await repo.get_user_profile(db, user_id)
+    if previous is not None and (
+        previous.learning_domain != domain or previous.learning_topic != topic
+    ):
+        await reset_learner_data(db, user_id)
+
     persona = m.UserPersona(
         user_id=user_id,
         name=body.name,
@@ -599,6 +630,48 @@ async def generate_lesson(
             }
             for seg in draft.segments
         ],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Module test generation (domain-aware, per-module)
+# ---------------------------------------------------------------------------
+
+
+class ModuleTestBody(BaseModel):
+    module_id: str | None = None
+    module_name: str | None = None
+    language: str = "English"
+
+
+@router.post("/module-test")
+async def generate_module_test(
+    body: ModuleTestBody,
+    user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Generate a module test for the learner's current module.
+
+    Questions are specific to the module's topic and use the tool that fits the
+    domain (code editor, numeric/equation, spoken answer, conversational choice).
+    """
+    teacher = Teacher()
+    try:
+        draft = await teacher.generate_module_test(
+            db,
+            user_id=user_id,
+            module_id=body.module_id,
+            module_name=body.module_name,
+            language=body.language,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=502, detail=f"Module test generation failed: {exc}"
+        ) from exc
+    return {
+        "title": draft.title,
+        "module_tag": draft.module_tag,
+        "questions": [q.model_dump(mode="json") for q in draft.questions],
     }
 
 

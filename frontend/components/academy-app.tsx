@@ -30,6 +30,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [xp, setXp] = useState(320)
   const [notice, setNotice] = useState<string | null>(null)
   const [planBusy, setPlanBusy] = useState(false)
+  const planBusyRef = useRef(false)
   const [backendModules, setBackendModules] = useState<CurriculumModule[]>([])
   const [curriculumLoading, setCurriculumLoading] = useState(true)
   const [curriculumError, setCurriculumError] = useState<string | null>(null)
@@ -107,12 +108,23 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   }
 
   useEffect(() => {
-    void loadBackendCurriculum()
-    void loadGyms()
+    // Demo mode: wipe any learner data left from a previous page load so a
+    // refresh always starts clean and one browser never sees another's data.
+    void api
+      .resetDemo()
+      .catch(() => {
+        /* backend offline — nothing to reset */
+      })
+      .finally(() => {
+        void loadBackendCurriculum()
+        void loadGyms()
+      })
   }, [])
 
   async function generatePlan(profileOverride?: Profile) {
-    if (planBusy) return
+    // Use a ref so a stale closure can never silently swallow the call.
+    if (planBusyRef.current) return
+    planBusyRef.current = true
     setPlanBusy(true)
     const activeProfile = profileOverride ?? profile
     try {
@@ -152,6 +164,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
       // Leave the generating screen so the learner can retry.
       setScreen('curriculum')
     } finally {
+      planBusyRef.current = false
       setPlanBusy(false)
     }
   }
