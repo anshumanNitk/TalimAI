@@ -50,6 +50,8 @@ export interface OnboardingPayload {
   domain?: string | null
   topic?: string | null
   language_code?: string | null
+  /** Clear an earlier journey before saving this final onboarding profile. */
+  fresh_start?: boolean
 }
 
 export interface TeacherTurnPayload {
@@ -68,6 +70,7 @@ export interface TeacherTurnPayload {
 export interface TeacherTurnResponse {
   kind: string
   text?: string
+  display_text?: string | null
   board?: unknown[]
   ui_action?: { tool_id: string; action: string; config?: Record<string, unknown> } | null
   question?: string | null
@@ -256,6 +259,8 @@ export const api = {
       original_problem_id?: string | null
       original_problem_description?: string | null
       experience_level?: string | null
+      preferred_language?: string | null
+      replace_existing?: boolean
     },
     userId?: string,
   ) =>
@@ -291,7 +296,12 @@ export const api = {
     ),
 
   generateLesson: (
-    payload: { module_id?: string | null; module_name?: string | null; language?: string },
+    payload: {
+      module_id?: string | null
+      module_name?: string | null
+      language?: string
+      adaptation?: string | null
+    },
     userId?: string,
   ) =>
     request<{

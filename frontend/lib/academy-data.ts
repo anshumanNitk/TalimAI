@@ -6,6 +6,11 @@ export interface Profile {
   level: string
   goal: string
   track: TrackId
+  /** Dynamic onboarding choices used to generate the exact new plan. */
+  domain?: string
+  topic?: string
+  targetLanguage?: string
+  originalProblemId?: string | null
 }
 
 export const AVATARS = [
@@ -250,11 +255,11 @@ export const SAGE_ASK_REPLIES: { match: RegExp; text: string }[] = [
   },
   {
     match: /(kodi|mean|what does)/i,
-    text: 'ಕೊಡಿ (kodi) means "please give". Put it at the very end and any request sounds polite.',
+    text: 'Kodi means "please give". Put it at the very end and any request sounds polite.',
   },
   {
     match: /(coffee|kafi|kāfi|repeat|phrase)/i,
-    text: 'Say it slowly: ondu kāfi kodi. One coffee, please. Thing first — ಕೊಡಿ last.',
+    text: 'Say it slowly: ondu kāfi kodi. One coffee, please. Thing first — kodi last.',
   },
   {
     match: /(bill|cost|price|rupee|money)/i,

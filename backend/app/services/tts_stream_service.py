@@ -124,7 +124,6 @@ class TTSStreamService:
         key = self._require_key()
         settings = self._settings
         client = AsyncSarvamAI(api_subscription_key=key)
-        buffer = SentenceBuffer()
         audio_queue: asyncio.Queue[dict | None] = asyncio.Queue()
         started = time.perf_counter()
         first_chunk_ms: float | None = None
@@ -197,11 +196,16 @@ class TTSStreamService:
                         loudness=settings.sarvam_tts_loudness,
                         temperature=settings.sarvam_tts_temperature,
                     )
+                    # Send the whole utterance in ONE convert() call. Splitting a
+                    # single sentence into several convert() calls makes Bulbul
+                    # restart its prosody per chunk, which sounds like the pace
+                    # speeding up mid-sentence. One call keeps the pace steady.
+                    full_text = ""
                     async for text in text_chunks:
-                        for piece in buffer.push(text):
-                            await ws.convert(piece)
-                    for piece in buffer.flush():
-                        await ws.convert(piece)
+                        full_text += text
+                    full_text = full_text.strip()
+                    if full_text:
+                        await ws.convert(full_text)
                     await ws.flush()
                     flushed.set()
                 except Exception as exc:  # noqa: BLE001

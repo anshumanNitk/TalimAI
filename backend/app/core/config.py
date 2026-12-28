@@ -48,10 +48,12 @@ class Settings(BaseSettings):
     # Voice delivery: a lively, expressive teacher voice.
     # Bulbul v4 accepts pace 0.5-2.0, pitch -0.5-0.5, loudness 0.1-2.5,
     # temperature 0.01-1.0 (higher = more expressive/emotional).
+    # Keep temperature moderate: near 1.0 the model varies its pace/emotion
+    # mid-sentence, which sounds like the speech speeding up on its own.
     sarvam_tts_pace: float = 1.32
     sarvam_tts_pitch: float = 0.06
     sarvam_tts_loudness: float = 1.1
-    sarvam_tts_temperature: float = 0.95
+    sarvam_tts_temperature: float = 0.5
 
     # Per-language speaker personas (bulbul:v4-flash persona IDs). Falls back
     # to ``sarvam_tts_speaker`` when a language has no dedicated persona.

@@ -6,7 +6,7 @@ import { MODULE_TEST_XP, TEST_SECONDS } from '@/lib/academy-data'
 import { Panel, PixelButton, SectionLabel, Tag } from '@/components/kit'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { startRecording, type Recorder } from '@/lib/voice'
+import { startLiveVoice, type LiveVoice } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const WAVE_BARS = [6, 14, 9, 18, 11, 22, 8, 16, 12, 20, 7, 13, 17, 9, 15, 10, 19, 8, 14, 11]
@@ -113,7 +113,10 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
   const [secondsLeft, setSecondsLeft] = useState(TEST_SECONDS)
   const [submitted, setSubmitted] = useState(false)
   const [recording, setRecording] = useState(false)
-  const recorderRef = useRef<Recorder | null>(null)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
+  const recorderRef = useRef<LiveVoice | null>(null)
+  const voiceAbortRef = useRef<AbortController | null>(null)
   const [backendScore, setBackendScore] = useState<{
     percentage: number
     verdict: string
@@ -167,6 +170,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
 
   useEffect(() => {
     return () => {
+      voiceAbortRef.current?.abort()
       recorderRef.current?.cancel()
     }
   }, [])
@@ -230,30 +234,38 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
   }
 
   function finishTest() {
+    voiceAbortRef.current?.abort()
+    recorderRef.current?.cancel()
+    recorderRef.current = null
     setSubmitted(true)
     submitToBackend()
   }
 
   async function toggleSpeech() {
+    if (voiceBusy) return
     if (recording) {
-      setRecording(false)
-      const rec = recorderRef.current
-      recorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.transcribe(blob, getStoredLanguage())
-        if (result.transcript) setAnswers((a) => ({ ...a, [index]: result.transcript }))
-      } catch {
-        /* voice failed — text input still works */
-      }
+      recorderRef.current?.stop()
       return
     }
+    setVoiceBusy(true)
+    setVoiceError(null)
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
     try {
-      recorderRef.current = await startRecording()
+      const update = (text: string) => setAnswers((a) => ({ ...a, [index]: text }))
+      recorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: getStoredLanguage(),
+        onPartial: update,
+        onProcessing: () => { setRecording(false); setVoiceBusy(true) },
+        onFinal: (text) => { if (text.trim()) update(text); recorderRef.current = null; setRecording(false); setVoiceBusy(false); if (!text.trim()) setVoiceError('I could not hear that. Please try again.') },
+        onError: (message) => { recorderRef.current = null; setRecording(false); setVoiceBusy(false); setVoiceError(message) },
+      })
       setRecording(true)
     } catch {
-      /* mic unavailable */
+      setVoiceError('Could not start the microphone. Check permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
@@ -558,9 +570,10 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
                       variant={recording ? 'accent' : 'primary'}
                       size="sm"
                       onClick={() => void toggleSpeech()}
+                      disabled={voiceBusy}
                     >
                       <Mic className="size-3.5" aria-hidden="true" />
-                      {recording ? 'Stop & transcribe' : 'Speak your answer'}
+                      {recording ? 'Listening…' : voiceBusy ? 'Connecting or processing…' : 'Speak your answer'}
                     </PixelButton>
                     <span className="flex h-6 items-center gap-[3px]" aria-hidden="true">
                       {WAVE_BARS.map((h, i) => (
@@ -579,6 +592,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
                       ))}
                     </span>
                   </div>
+                  {voiceError && <p role="alert" className="mt-2 text-xs text-destructive">{voiceError}</p>}
                   <label htmlFor="speech-answer" className="sr-only">
                     Your spoken answer (transcript)
                   </label>
@@ -602,7 +616,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
                   <Check className="size-3.5" aria-hidden="true" />
                 </PixelButton>
               ) : (
-                <PixelButton size="lg" disabled={!answered} onClick={() => setIndex((i) => i + 1)}>
+                <PixelButton size="lg" disabled={!answered || recording || voiceBusy} onClick={() => setIndex((i) => i + 1)}>
                   Next question
                   <ArrowRight className="size-3.5" aria-hidden="true" />
                 </PixelButton>

@@ -30,6 +30,9 @@ class OnboardingProfileRequest(AppModel):
     domain: str | None = None
     topic: str | None = None
     language_code: str | None = None
+    # The final onboarding step always begins a new journey, rather than
+    # showing a curriculum generated during an earlier run.
+    fresh_start: bool = False
 
 
 class TeacherTurnRequest(AppModel):

@@ -29,6 +29,12 @@ _LEARNER_TABLES = (
     orm.LearnerProfile,
 )
 
+# Plan records are safe to replace while keeping the learner's freshly saved
+# onboarding profile and original problem intact.
+_GENERATED_PLAN_TABLES = tuple(
+    table for table in _LEARNER_TABLES if table is not orm.LearnerProfile
+)
+
 
 async def reset_all_data(session: AsyncSession) -> None:
     """Delete every learner row in the database (full demo reset)."""
@@ -46,5 +52,16 @@ async def reset_learner_data(session: AsyncSession, user_id: str) -> None:
     new one.
     """
     for table in _LEARNER_TABLES:
+        await session.execute(delete(table).where(table.user_id == user_id))
+    await session.flush()
+
+
+async def reset_generated_plan_data(session: AsyncSession, user_id: str) -> None:
+    """Remove a learner's old generated plan before creating a replacement.
+
+    The profile and original problem stay in place so the Learning Designer can
+    immediately build a new plan from the just-completed onboarding answers.
+    """
+    for table in _GENERATED_PLAN_TABLES:
         await session.execute(delete(table).where(table.user_id == user_id))
     await session.flush()

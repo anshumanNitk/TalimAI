@@ -51,6 +51,22 @@ async def test_health(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["academy", "gym"])
+async def test_teacher_display_transliterates_without_changing_spoken_text(client, monkeypatch, stage):
+    async def fake_event(*args, **kwargs):
+        return {"kind": "teacher_response", "text": "வணக்கம்!", "display_text": None}
+
+    monkeypatch.setattr(routes_module, "run_event", fake_event)
+    response = await client.post(
+        "/api/teacher/turn",
+        json={"session_id": "test", "message": "hello", "stage": stage},
+    )
+    assert response.status_code == 200
+    assert response.json()["text"] == "வணக்கம்!"
+    assert response.json()["display_text"] == "vanakkam!"
+
+
+@pytest.mark.asyncio
 async def test_onboarding_roundtrip(client: AsyncClient):
     r = await client.post(
         "/api/onboarding",
@@ -126,24 +142,43 @@ async def test_lesson_endpoint_returns_segments(client: AsyncClient, monkeypatch
     from app.agents.teacher import Teacher
     from app.schemas.agent_io import LessonBlockDraft, LessonDraft, LessonSegmentDraft
 
-    async def fake_generate(self, session, *, user_id, module_id=None, module_name=None, language="English"):
+    seen: dict[str, str | None] = {}
+
+    async def fake_generate(
+        self,
+        session,
+        *,
+        user_id,
+        module_id=None,
+        module_name=None,
+        language="English",
+        adaptation=None,
+    ):
+        seen["adaptation"] = adaptation
         return LessonDraft(
             title="Test lesson",
             module_tag="test",
             segments=[
                 LessonSegmentDraft(
                     sage="Hello learner.",
-                    blocks=[LessonBlockDraft(kind="title", text="Test lesson")],
+                    blocks=[
+                        LessonBlockDraft(kind="title", text="Test lesson"),
+                        LessonBlockDraft(kind="phrase", kn="नमस्ते", en="hello"),
+                    ],
                 )
             ],
         )
 
     monkeypatch.setattr(Teacher, "generate_lesson", fake_generate)
     r = await client.post(
-        "/api/lesson", json={"language": "English"}, headers=_auth_headers("u1")
+        "/api/lesson",
+        json={"language": "English", "adaptation": "Please add transliteration"},
+        headers=_auth_headers("u1"),
     )
     assert r.status_code == 200
     body = r.json()
     assert body["title"] == "Test lesson"
     assert len(body["segments"]) == 1
     assert body["segments"][0]["sage"] == "Hello learner."
+    assert body["segments"][0]["blocks"][1]["roman"]
+    assert seen["adaptation"] == "Please add transliteration"

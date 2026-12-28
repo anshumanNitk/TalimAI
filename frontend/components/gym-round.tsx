@@ -8,7 +8,7 @@ import { LanguageSelect } from '@/components/language-select'
 import { useTypewriter } from '@/lib/use-typewriter'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { startRecording, type Recorder } from '@/lib/voice'
+import { startLiveVoice, type LiveVoice } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 function formatTime(totalSeconds: number) {
@@ -39,6 +39,8 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
   const [youMsg, setYouMsg] = useState<string | null>(null)
   const [input, setInput] = useState('')
   const [micOn, setMicOn] = useState(false)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
   const [secondsLeft, setSecondsLeft] = useState(gym.timerSeconds)
   const [finished, setFinished] = useState(false)
   const [showScorecard, setShowScorecard] = useState(false)
@@ -57,13 +59,14 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
 
   const replyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const recorderRef = useRef<Recorder | null>(null)
+  const recorderRef = useRef<LiveVoice | null>(null)
+  const voiceAbortRef = useRef<AbortController | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const sessionIdRef = useRef(`gym-${Math.random().toString(36).slice(2, 10)}`)
   const answersRef = useRef<{ turn: number; text: string }[]>([])
 
   const turn = gym.turns[turnIndex]
-  const npcLine = npcOverride ?? turn.npc.kn
+  const npcLine = npcOverride ?? turn.npc.roman
   const typed = useTypewriter(npcLine, 42, session)
   const total = Math.round(gym.rubric.reduce((sum, r) => sum + r.value, 0) / gym.rubric.length)
   const passed = total >= 60
@@ -88,10 +91,15 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
     return () => {
       if (replyTimer.current) clearTimeout(replyTimer.current)
       if (voiceTimer.current) clearTimeout(voiceTimer.current)
+      voiceAbortRef.current?.abort()
+      recorderRef.current?.cancel()
     }
   }, [])
 
   function endRound() {
+    voiceAbortRef.current?.abort()
+    recorderRef.current?.cancel()
+    recorderRef.current = null
     if (replyTimer.current) clearTimeout(replyTimer.current)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
     setMicOn(false)
@@ -166,7 +174,7 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
         gym_id: gym.id,
         situation_id: gym.id,
       })
-      if (res.text) teacherLine = res.text
+      if (res.text) teacherLine = res.display_text || res.text
     } catch {
       /* backend offline — fall back to the scripted NPC line */
     }
@@ -184,40 +192,36 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
   }
 
   async function toggleVoice() {
-    if (finished || mode !== 'choose') return
+    if (finished || mode !== 'choose' || voiceBusy) return
     if (micOn) {
-      setMicOn(false)
-      const rec = recorderRef.current
-      recorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.transcribe(blob, getStoredLanguage())
-        if (result.transcript) {
-          setInput(result.transcript)
-          inputRef.current?.focus()
-        }
-      } catch {
-        // Voice failed — keep text input working.
-      }
+      recorderRef.current?.stop()
       return
     }
+    setVoiceBusy(true)
+    setVoiceError(null)
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
     try {
-      recorderRef.current = await startRecording()
+      recorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: getStoredLanguage(),
+        onPartial: setInput,
+        onProcessing: () => { setMicOn(false); setVoiceBusy(true) },
+        onFinal: (text) => { recorderRef.current = null; setMicOn(false); setVoiceBusy(false); if (text.trim()) void send(text); else setVoiceError('I could not hear that. Please try again.') },
+        onError: (message) => { recorderRef.current = null; setMicOn(false); setVoiceBusy(false); setVoiceError(message) },
+      })
       setMicOn(true)
     } catch {
-      // Mic unavailable/denied — fall back to a sample so the UI still works.
-      setMicOn(true)
-      voiceTimer.current = setTimeout(() => {
-        const sample = gym.turns[turnIndex]?.chips[0] ?? ''
-        setInput(sample)
-        setMicOn(false)
-        inputRef.current?.focus()
-      }, 1900)
+      setVoiceError('Could not start the microphone. Check permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
   function replay() {
+    voiceAbortRef.current?.abort()
+    recorderRef.current?.cancel()
+    recorderRef.current = null
     if (replyTimer.current) clearTimeout(replyTimer.current)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
     setTurnIndex(0)
@@ -292,16 +296,11 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
       <div className="min-h-[2.9rem]">
         {typed.done && (
           <>
-            {!npcOverride && (
-              <p className="animate-rise mt-1.5 text-[clamp(0.78rem,1.5cqw,0.95rem)] leading-snug text-accent max-md:text-[13px]">
-                {turn.npc.roman}
-              </p>
-            )}
             <p
               className="animate-rise mt-1 text-[clamp(0.7rem,1.35cqw,0.85rem)] leading-snug text-chalk/65 max-md:text-xs"
               style={{ animationDelay: '120ms' }}
             >
-              {npcOverride ?? turn.npc.en}
+              {!npcOverride && turn.npc.en}
             </p>
           </>
         )}
@@ -392,6 +391,7 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
             <button
               type="button"
               onClick={toggleVoice}
+              disabled={voiceBusy}
               aria-label={micOn ? 'Stop voice input' : 'Speak your reply'}
               aria-pressed={micOn}
               title="Speak · Kannada (kn-IN)"
@@ -410,13 +410,14 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
             </button>
             <button
               type="submit"
-              disabled={!input.trim()}
+              disabled={!input.trim() || voiceBusy || micOn}
               aria-label="Send your reply"
               className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground transition-transform active:translate-x-[2px] active:translate-y-[2px] disabled:pointer-events-none disabled:opacity-40"
             >
               <SendHorizontal className="size-4" aria-hidden="true" />
             </button>
           </form>
+          {(voiceBusy || micOn || voiceError) && <p role="status" className="mt-1 text-xs text-chalk">{voiceError || (micOn ? 'Listening — stop speaking when finished.' : 'Connecting or processing…')}</p>}
           <p className="font-display text-[8px] tracking-[0.14em] text-chalk/60 uppercase [text-shadow:0_1px_0_var(--screen)]">
             Voice by Sarvam AI · kn-IN
           </p>

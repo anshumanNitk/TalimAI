@@ -37,7 +37,11 @@ from app.services.auth_service import get_auth_service, hash_password, verify_pa
 from app.services.curriculum_view import build_curriculum_view, build_gyms_view
 from app.services.progression_service import ProgressionService
 from app.services.prism_service import get_prism_service
-from app.services.reset_service import reset_all_data, reset_learner_data
+from app.services.reset_service import (
+    reset_all_data,
+    reset_generated_plan_data,
+    reset_learner_data,
+)
 from app.services.translate_service import get_translate_service
 from app.services.transliterate import transliterate as _transliterate
 from app.services.tts_stream_service import get_tts_stream_service
@@ -68,6 +72,9 @@ class PlanRequest(BaseModel):
     original_problem_id: str | None = None
     original_problem_description: str | None = None
     experience_level: str | None = None
+    preferred_language: str | None = None
+    # Explicitly replace old generated modules, gyms and progress.
+    replace_existing: bool = False
 
 
 class TeacherTurnBody(BaseModel):
@@ -232,12 +239,13 @@ async def save_onboarding(
     if body.topic:
         topic = body.topic
 
-    # If the learner is switching to a different domain/topic, wipe their old
-    # learning data first so the previous topic's curriculum, progress and
-    # conversation memory never bleed into the new one.
+    # The final onboarding hand-off must always start a new journey. This also
+    # handles a learner selecting the same topic twice: no old modules,
+    # progress or chat memory can leak into the new plan.
     previous = await repo.get_user_profile(db, user_id)
-    if previous is not None and (
-        previous.learning_domain != domain or previous.learning_topic != topic
+    if body.fresh_start or (
+        previous is not None
+        and (previous.learning_domain != domain or previous.learning_topic != topic)
     ):
         await reset_learner_data(db, user_id)
 
@@ -346,8 +354,12 @@ async def translate_text(
 async def create_plan(
     body: PlanRequest,
     user_id: str = Depends(get_current_user_id),
+    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Generate and persist a learning plan via the Learning Designer."""
+    if body.replace_existing:
+        await reset_generated_plan_data(db, user_id)
+        await db.commit()
     result = await run_event(
         SessionLocal,
         {
@@ -359,6 +371,7 @@ async def create_plan(
             "original_problem_id": body.original_problem_id,
             "original_problem_description": body.original_problem_description,
             "experience_level": body.experience_level,
+            "preferred_language": body.preferred_language,
         },
         thread_id=f"plan-{user_id}",
     )
@@ -589,6 +602,9 @@ async def teacher_turn(
     )
     if result.get("kind") == "error":
         raise HTTPException(status_code=502, detail=result.get("error"))
+    if body.stage in ("academy", "gym") and result.get("text"):
+        # Preserve the original for speech while showing readable Latin text.
+        result["display_text"] = _transliterate(result.get("display_text") or result["text"])
     return result
 
 
@@ -601,6 +617,9 @@ class LessonBody(BaseModel):
     module_id: str | None = None
     module_name: str | None = None
     language: str = "English"
+    # Used only when a language-learning accessibility request should rebuild
+    # the main lesson board instead of opening a normal doubt reply.
+    adaptation: str | None = None
 
 
 @router.post("/lesson")
@@ -618,6 +637,7 @@ async def generate_lesson(
             module_id=body.module_id,
             module_name=body.module_name,
             language=body.language,
+            adaptation=body.adaptation,
         )
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Lesson generation failed: {exc}") from exc
@@ -627,7 +647,20 @@ async def generate_lesson(
         "segments": [
             {
                 "sage": seg.sage,
-                "blocks": [b.model_dump(mode="json") for b in seg.blocks],
+                "blocks": [
+                    {
+                        **b.model_dump(mode="json"),
+                        # Models occasionally omit a phrase's romanization.
+                        # Never return native script alone to a beginner.
+                        "roman": (
+                            b.roman
+                            or _transliterate(b.kn or b.text or "")
+                            if b.kind == "phrase"
+                            else b.roman
+                        ),
+                    }
+                    for b in seg.blocks
+                ],
             }
             for seg in draft.segments
         ],
@@ -901,6 +934,94 @@ async def voice_audio(artifact_id: str) -> Response:
 # ---------------------------------------------------------------------------
 # Streaming voice (Bulbul WebSocket → browser WebSocket)
 # ---------------------------------------------------------------------------
+
+
+@router.websocket("/voice/listen")
+async def voice_listen(websocket: WebSocket) -> None:
+    """Relay microphone PCM and incremental transcripts without exposing the API key."""
+    import base64
+
+    from sarvamai import AsyncSarvamAI
+    from sarvamai.types import RealtimeAudioInput, RealtimeEnd
+    from app.services.auth_service import AuthError
+
+    settings = get_settings()
+    origin = websocket.headers.get("origin")
+    if origin and origin not in settings.frontend_origins:
+        await websocket.close(code=1008)
+        return
+    if settings.auth_enabled:
+        token = websocket.cookies.get(settings.auth_cookie_name)
+        try:
+            if not token:
+                raise AuthError("Missing session")
+            get_auth_service().verify_token(token)
+        except AuthError:
+            await websocket.close(code=1008)
+            return
+    await websocket.accept()
+    if not settings.has_sarvam_key:
+        await websocket.send_json({"event": "error", "message": "Voice service is not configured."})
+        await websocket.close()
+        return
+    try:
+        start = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+        language = start.get("language_code") or "auto"
+        if language not in {"auto", "en-IN", "hi-IN", "kn-IN", "ta-IN", "te-IN", "ml-IN", "mr-IN", "bn-IN", "gu-IN"}:
+            language = "auto"
+        assert settings.sarvam_api_key is not None
+        client = AsyncSarvamAI(api_subscription_key=settings.sarvam_api_key.get_secret_value())
+        async with client.speech_to_text_realtime_streaming.connect(
+            language_code=language, model="saaras:v4", stream_type="fast",
+            encoding="linear16", sample_rate="16000", endpointing="vad",
+            silence_duration_ms="1000",
+        ) as upstream:
+            async def forward_audio() -> None:
+                while True:
+                    frame = await websocket.receive()
+                    if frame["type"] == "websocket.disconnect":
+                        return
+                    if frame.get("bytes"):
+                        audio = base64.b64encode(frame["bytes"]).decode("ascii")
+                        await upstream.send_realtime_audio_input(RealtimeAudioInput(audio=audio))
+                    elif frame.get("text") == "stop":
+                        await upstream.send_realtime_end(RealtimeEnd())
+                        # Keep watching for client disconnect while the final
+                        # transcript is being produced.
+
+            async def forward_transcripts() -> None:
+                async for event in upstream:
+                    if isinstance(event, bytes):
+                        continue
+                    data = event if isinstance(event, dict) else event.model_dump(exclude_none=True)
+                    kind = data.get("event")
+                    if kind in ("session.begin", "transcript.partial", "transcript.final", "vad.speech_end", "error", "session.end"):
+                        await websocket.send_json(data)
+                    if kind in ("transcript.final", "session.end") or (kind == "error" and data.get("is_fatal")):
+                        break
+            sender = asyncio.create_task(forward_audio())
+            receiver = asyncio.create_task(forward_transcripts())
+            try:
+                done, _ = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    task.result()
+            finally:
+                sender.cancel()
+                receiver.cancel()
+                await asyncio.gather(sender, receiver, return_exceptions=True)
+    except (WebSocketDisconnect, asyncio.CancelledError):
+        pass
+    except Exception:
+        logger.exception("voice_listen_failed")
+        try:
+            await websocket.send_json({"event": "error", "message": "Live transcription is unavailable."})
+        except Exception:
+            pass
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
 
 @router.websocket("/voice/stream")

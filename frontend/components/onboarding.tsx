@@ -13,7 +13,7 @@ import { Equalizer, Logo } from '@/components/kit'
 import { useTypewriter } from '@/lib/use-typewriter'
 import { api } from '@/lib/api'
 import { getStoredLanguage, setStoredLanguage } from '@/lib/language'
-import { playAudio, startRecording, streamSpeak, type Recorder } from '@/lib/voice'
+import { playAudio, startLiveVoice, streamSpeak, type LiveVoice } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 type Beat = 'name' | 'avatar' | 'track' | 'level' | 'goal' | 'build'
@@ -112,6 +112,8 @@ export function Onboarding({
   const [intentError, setIntentError] = useState<string | null>(null)
   const [chosenLanguage, setChosenLanguage] = useState<string | null>(null)
   const [chosenTopic, setChosenTopic] = useState<string | null>(null)
+  // Reveal Sage's line only after the matching audio has actually started.
+  const [typingLine, setTypingLine] = useState('')
 
   const LANGUAGE_OPTIONS = [
     { code: 'hi-IN', label: 'Hindi' },
@@ -261,6 +263,9 @@ export function Onboarding({
   function pickTopic(domain: string, topicId: string, label: string) {
     resetSession()
     setChosenTopic(topicId)
+    // A language chosen in an earlier onboarding must not become the
+    // explanation/TTS language for a maths, coding or speaking course.
+    setStoredLanguage('en-IN')
     const t: TrackId =
       domain === 'mathematics' ? 'maths' : domain === 'coding' ? 'coding' : 'public_speaking'
     setTrack(t)
@@ -273,10 +278,13 @@ export function Onboarding({
   // Voice conversation with Sage (mic on by default; typing still available).
   const [micOn, setMicOn] = useState(true)
   const [listening, setListening] = useState(false)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
   const [chatText, setChatText] = useState('')
   const [chatReply, setChatReply] = useState<string | null>(null)
   const [chatBusy, setChatBusy] = useState(false)
-  const recorderRef = useRef<Recorder | null>(null)
+  const recorderRef = useRef<LiveVoice | null>(null)
+  const voiceAbortRef = useRef<AbortController | null>(null)
   const stopAudioRef = useRef<(() => void) | null>(null)
   // A fresh onboarding session on every mount so a previous topic's chat
   // memory never bleeds into a new onboarding run.
@@ -292,6 +300,7 @@ export function Onboarding({
   useEffect(() => {
     return () => {
       stopAudioRef.current?.()
+      voiceAbortRef.current?.abort()
       recorderRef.current?.cancel()
     }
   }, [])
@@ -385,27 +394,45 @@ export function Onboarding({
   }
 
   async function toggleMic() {
+    if (voiceBusy) return
     if (listening) {
-      setListening(false)
-      const rec = recorderRef.current
-      recorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.transcribe(blob, speakLang)
-        const transcript = (result.transcript || '').trim()
-        if (!transcript) return
-        await handleUtterance(transcript)
-      } catch {
-        /* transcription failed — typing still works */
-      }
+      recorderRef.current?.stop()
       return
     }
+    setVoiceBusy(true)
+    setVoiceError(null)
+    stopAudioRef.current?.()
+    stopAudioRef.current = null
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
     try {
-      recorderRef.current = await startRecording()
+      recorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: speakLang,
+        onPartial: setChatText,
+        onProcessing: () => { setListening(false); setVoiceBusy(true) },
+        onFinal: (text) => {
+          recorderRef.current = null
+          setListening(false)
+          setVoiceBusy(false)
+          if (text.trim()) void handleUtterance(text)
+          else setVoiceError('I could not hear that. Please try again or type your answer.')
+        },
+        onError: (message) => {
+          recorderRef.current = null
+          setListening(false)
+          setVoiceBusy(false)
+          setVoiceError(message)
+        },
+      })
       setListening(true)
+      setMicOn(true)
     } catch {
+      setListening(false)
       setMicOn(false)
+      setVoiceError('Microphone unavailable. Check browser permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
@@ -424,7 +451,7 @@ export function Onboarding({
     track,
     track === 'kannada' ? chosenLangLabel : undefined,
   )
-  const { shown, done, finish } = useTypewriter(line, 12)
+  const { shown, done, finish } = useTypewriter(line, 12, line, building || typingLine === line)
   const goalOptions =
     track === 'kannada'
       ? [
@@ -435,22 +462,31 @@ export function Onboarding({
       : meta.goals
 
   // Sage speaks each onboarding line (streaming TTS, complete-file fallback).
-  const spokenLineRef = useRef<string>('')
   useEffect(() => {
     if (building) return
-    if (spokenLineRef.current === line) return
-    spokenLineRef.current = line
     let cancelled = false
     let fellBack = false
+    let stopFallback: (() => void) | null = null
+    // Autoplay can be blocked before the first user gesture. Keep onboarding
+    // usable even when the browser never starts audio or the service is slow.
+    const revealTimer = setTimeout(() => {
+      if (!cancelled) setTypingLine(line)
+    }, 3000)
 
     const fallback = async () => {
       if (cancelled || fellBack) return
       fellBack = true
       try {
         const res = await api.speak(line, speakLang)
-        if (cancelled || !res.audio_ref) return
-        stopAudioRef.current = playAudio(api.audioUrl(res.audio_ref))
+        if (cancelled) return
+        if (!res.audio_ref) {
+          setTypingLine(line)
+          return
+        }
+        stopFallback = playAudio(api.audioUrl(res.audio_ref), undefined, () => setTypingLine(line))
+        stopAudioRef.current = stopFallback
       } catch {
+        if (!cancelled) setTypingLine(line)
         /* TTS unavailable — text still shows */
       }
     }
@@ -458,6 +494,7 @@ export function Onboarding({
     const handle = streamSpeak({
       text: line,
       languageCode: speakLang,
+      onPlaybackStart: () => setTypingLine(line),
       onError: () => {
         void fallback()
       },
@@ -466,7 +503,9 @@ export function Onboarding({
 
     return () => {
       cancelled = true
+      clearTimeout(revealTimer)
       handle.stop()
+      stopFallback?.()
     }
   }, [line, building, speakLang])
 
@@ -481,13 +520,20 @@ export function Onboarding({
           level,
           goal,
           track,
+          domain: intentDomain ?? undefined,
+          topic:
+            chosenTopic ??
+            (intentDomain === 'language'
+              ? LANGUAGE_OPTIONS.find((option) => option.code === chosenLanguage)?.label.toLowerCase()
+              : undefined),
+          targetLanguage: speakLang,
         }
         // Persist the profile BEFORE handing off to plan generation. The plan
         // endpoint reads the saved profile, so firing this without awaiting
         // caused plan generation to fail on the first attempt.
         void (async () => {
           try {
-            await api.saveOnboarding({
+            const saved = await api.saveOnboarding({
               name: profile.name,
               avatar: profile.avatar,
               level: profile.level,
@@ -497,9 +543,11 @@ export function Onboarding({
               original_problem: originalProblem.trim() || null,
               preferred_language: speakLang,
               domain: intentDomain ?? undefined,
-              topic: chosenTopic ?? undefined,
+              topic: profile.topic,
               language_code: chosenLanguage ?? undefined,
+              fresh_start: true,
             })
+            profile.originalProblemId = saved.original_problem_id
           } catch {
             /* backend may be offline during local UI work */
           }
@@ -653,6 +701,7 @@ export function Onboarding({
                     <button
                       type="button"
                       onClick={() => void toggleMic()}
+                      disabled={voiceBusy}
                       aria-label={listening ? 'Stop voice input' : 'Talk to Sage'}
                       aria-pressed={listening}
                       className={cn(
@@ -670,7 +719,7 @@ export function Onboarding({
                     </button>
                     <button
                       type="submit"
-                      disabled={!chatText.trim() || chatBusy}
+                      disabled={!chatText.trim() || chatBusy || listening || voiceBusy}
                       aria-label="Send to Sage"
                       className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground transition-transform active:translate-x-[2px] active:translate-y-[2px] disabled:pointer-events-none disabled:opacity-40"
                     >
@@ -678,8 +727,9 @@ export function Onboarding({
                     </button>
                   </form>
                   <p className="mt-1.5 font-display text-[8px] tracking-[0.14em] text-muted/80 uppercase">
-                    {micOn ? 'Mic ready · tap to talk, or type' : 'Type your answer'}
+                    {voiceBusy ? 'Connecting or processing…' : listening ? 'Listening · stop speaking when finished' : micOn ? 'Tap mic and speak, or type' : 'Type your answer'}
                   </p>
+                  {voiceError && <p role="alert" className="mt-2 text-xs text-destructive">{voiceError}</p>}
                 </div>
               )}
 

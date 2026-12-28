@@ -8,7 +8,7 @@ import { LessonToolPanel } from '@/components/lesson-tools'
 import { LanguageSelect } from '@/components/language-select'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { startRecording, type Recorder } from '@/lib/voice'
+import { startLiveVoice, type LiveVoice } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const TYPE_TICK_MS = 22
@@ -204,9 +204,11 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
   const [askText, setAskText] = useState('')
   const [askReply, setAskReply] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const recorderRef = useRef<Recorder | null>(null)
-  const sampleIndex = useRef(0)
+  const recorderRef = useRef<LiveVoice | null>(null)
+  const voiceAbortRef = useRef<AbortController | null>(null)
   const sessionIdRef = useRef(`subject-${Math.random().toString(36).slice(2, 10)}`)
 
   const segments = lesson.segments
@@ -237,6 +239,8 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
   useEffect(() => {
     return () => {
       if (voiceTimer.current) clearTimeout(voiceTimer.current)
+      voiceAbortRef.current?.abort()
+      recorderRef.current?.cancel()
     }
   }, [])
 
@@ -251,8 +255,8 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
     setPos((p) => ({ seg: Math.min(segments.length - 1, p.seg + 1), chars: 0 }))
   }
 
-  async function submitAsk() {
-    const query = askText.trim()
+  async function submitAsk(raw?: string) {
+    const query = (raw ?? askText).trim()
     if (!query) return
     setAskText('')
     setAskPaused(true)
@@ -285,31 +289,29 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
   }
 
   async function toggleVoice() {
+    if (voiceBusy) return
     if (listening) {
-      setListening(false)
-      const rec = recorderRef.current
-      recorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.transcribe(blob, getStoredLanguage())
-        if (result.transcript) setAskText(result.transcript)
-      } catch {
-        // Voice failed — keep text input working.
-      }
+      recorderRef.current?.stop()
       return
     }
+    setVoiceBusy(true)
+    setVoiceError(null)
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
     try {
-      recorderRef.current = await startRecording()
+      recorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: getStoredLanguage(),
+        onPartial: setAskText,
+        onProcessing: () => { setListening(false); setVoiceBusy(true) },
+        onFinal: (text) => { recorderRef.current = null; setListening(false); setVoiceBusy(false); if (text.trim()) void submitAsk(text); else setVoiceError('I could not hear that. Please try again.') },
+        onError: (message) => { recorderRef.current = null; setListening(false); setVoiceBusy(false); setVoiceError(message) },
+      })
       setListening(true)
     } catch {
-      // Mic unavailable/denied — fall back to a sample so the UI still works.
-      setListening(true)
-      voiceTimer.current = setTimeout(() => {
-        setAskText(lesson.askSamples[sampleIndex.current % lesson.askSamples.length])
-        sampleIndex.current += 1
-        setListening(false)
-      }, 1900)
+      setVoiceError('Could not start the microphone. Check permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
@@ -517,6 +519,7 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
                 <button
                   type="button"
                   onClick={toggleVoice}
+                  disabled={voiceBusy}
                   aria-label={listening ? 'Stop voice input' : 'Ask by voice'}
                   aria-pressed={listening}
                   title="Voice input"
@@ -535,12 +538,14 @@ export function SubjectClassroom({ lesson, onExit, onTestFinish, renderTest }: S
                 </button>
                 <button
                   type="submit"
+                  disabled={listening || voiceBusy}
                   aria-label="Send question to Sage"
                   className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground pixel-shadow-sm transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
                 >
                   <SendHorizontal className="size-4" aria-hidden="true" />
                 </button>
               </form>
+              {(voiceBusy || listening || voiceError) && <p role="status" className="mt-2 text-xs text-muted">{voiceError || (listening ? 'Listening — stop speaking when finished.' : 'Connecting or processing…')}</p>}
               <p className="mt-1.5 hidden font-display text-[8px] tracking-[0.14em] text-muted uppercase lg:block">
                 Type or speak · Sage answers from this lesson
               </p>

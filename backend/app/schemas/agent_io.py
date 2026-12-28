@@ -81,6 +81,7 @@ class TeacherBoardBlock(AppModel):
 
 class TeacherResponse(AppModel):
     text: str
+    display_text: str | None = None
     board: list[TeacherBoardBlock] = Field(default_factory=list)
     ui_action: UIAction | None = None
     question: str | None = None
@@ -91,6 +92,7 @@ class TeacherDraft(AppModel):
     """Flat structured output the model produces; validated into TeacherResponse."""
 
     text: str
+    display_text: str | None = None
     board: list[TeacherBoardBlock] = Field(default_factory=list)
     tool_id: str | None = None
     tool_action: Literal["open", "update", "close"] | None = None

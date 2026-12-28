@@ -15,18 +15,166 @@ export interface Recorder {
   cancel: () => void
 }
 
+export interface LiveVoice {
+  stop: () => void
+  cancel: () => void
+}
+
+/** Capture one utterance, showing partial words as Saaras receives audio. */
+export async function startLiveVoice(options: {
+  languageCode?: string
+  signal?: AbortSignal
+  onPartial: (text: string) => void
+  onFinal: (text: string) => void
+  onProcessing?: () => void
+  onError: (message: string) => void
+}): Promise<LiveVoice> {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone unavailable.')
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  })
+  if (options.signal?.aborted) {
+    stream.getTracks().forEach((track) => track.stop())
+    throw new DOMException('Voice capture cancelled.', 'AbortError')
+  }
+  let context: AudioContext | null = null
+  let socket: WebSocket | null = null
+  let stopped = false
+  let manualStop = false
+  let processor: ScriptProcessorNode | null = null
+  let timeout: ReturnType<typeof setTimeout> | null = null
+  const cleanup = () => {
+    if (timeout) clearTimeout(timeout)
+    processor?.disconnect()
+    stream.getTracks().forEach((track) => track.stop())
+    if (context && context.state !== 'closed') void context.close()
+    socket?.close()
+  }
+  const cancel = () => { stopped = true; cleanup() }
+  try {
+    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctor) throw new Error('Live microphone audio is unavailable in this browser.')
+    context = new Ctor()
+    await context.resume()
+    socket = new WebSocket(`${wsBase()}/api/voice/listen`)
+    const ws = socket
+    const audioContext = context
+    await new Promise<void>((resolve, reject) => {
+      let ready = false
+      const setupTimeout = setTimeout(() => reject(new Error('Live voice connection timed out.')), 12000)
+      options.signal?.addEventListener('abort', () => {
+        cancel()
+        if (!ready) reject(new DOMException('Voice capture cancelled.', 'AbortError'))
+      }, { once: true })
+      ws.onopen = () => ws.send(JSON.stringify({ language_code: options.languageCode || 'auto' }))
+      ws.onerror = () => {
+        if (!ready) reject(new Error('Could not connect to live voice.'))
+        else if (!stopped) {
+          stopped = true
+          cleanup()
+          options.onError('Live voice connection failed. Please try again.')
+        }
+      }
+      ws.onmessage = (event) => {
+        const message = JSON.parse(event.data) as { event?: string; text?: string; message?: string }
+        if (message.event === 'session.begin') {
+          ready = true
+          clearTimeout(setupTimeout)
+          resolve()
+        } else if (message.event === 'transcript.partial') {
+          options.onPartial(message.text || '')
+        } else if (message.event === 'vad.speech_end') {
+          options.onProcessing?.()
+        } else if (message.event === 'transcript.final') {
+          if (stopped) return
+          stopped = true
+          cleanup()
+          options.onFinal(message.text || '')
+        } else if (message.event === 'error') {
+          const error = new Error(message.message || 'Live transcription failed.')
+          if (!ready) reject(error)
+          else if (!stopped) {
+            stopped = true
+            cleanup()
+            options.onError(error.message)
+          }
+        } else if (message.event === 'session.end' && !stopped) {
+          stopped = true
+          cleanup()
+          options.onFinal('')
+        }
+      }
+      ws.onclose = () => {
+        clearTimeout(setupTimeout)
+        if (!ready) reject(new Error('Live voice connection closed.'))
+        else if (!stopped) {
+          stopped = true
+          cleanup()
+          options.onError('Live voice connection closed. Please try again.')
+        }
+      }
+    })
+    const input = audioContext.createMediaStreamSource(stream)
+    processor = audioContext.createScriptProcessor(4096, 1, 1)
+    processor.onaudioprocess = (event) => {
+      if (stopped || manualStop || ws.readyState !== WebSocket.OPEN) return
+      const samples = event.inputBuffer.getChannelData(0)
+      const ratio = audioContext.sampleRate / 16000
+      const output = new Int16Array(Math.floor(samples.length / ratio))
+      for (let i = 0; i < output.length; i++) {
+        const value = Math.max(-1, Math.min(1, samples[Math.floor(i * ratio)]))
+        output[i] = value < 0 ? value * 32768 : value * 32767
+      }
+      ws.send(output.buffer)
+    }
+    input.connect(processor)
+    processor.connect(audioContext.destination)
+    timeout = setTimeout(() => {
+      if (!stopped) {
+        stopped = true
+        cleanup()
+        options.onError('No speech was detected. Tap the microphone to try again.')
+      }
+    }, 60000)
+    return {
+      stop: () => {
+        if (stopped || manualStop) return
+        manualStop = true
+        options.onProcessing?.()
+        ws.send('stop')
+      },
+      cancel,
+    }
+  } catch (error) {
+    stopped = true
+    cleanup()
+    throw error
+  }
+}
+
 /** Start recording from the microphone. Throws if permission is denied. */
 export async function startRecording(): Promise<Recorder> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     throw new Error('Microphone not available in this browser.')
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  // Ask the browser for the processed speech channel. This avoids having to
+  // wait for repeated, noisy recordings before the recogniser can respond.
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      channelCount: 1,
+    },
+  })
   const chunks: BlobPart[] = []
   const recorder = new MediaRecorder(stream)
   recorder.ondataavailable = (e) => {
     if (e.data.size > 0) chunks.push(e.data)
   }
-  recorder.start()
+  // A small timeslice makes the final blob available immediately when the
+  // learner releases the mic instead of waiting for the browser's next flush.
+  recorder.start(250)
 
   const cleanup = () => {
     stream.getTracks().forEach((t) => t.stop())
@@ -53,14 +201,20 @@ export async function startRecording(): Promise<Recorder> {
 }
 
 /** Play a WAV/audio URL. Returns a stop function. */
-export function playAudio(url: string, onEnded?: () => void): () => void {
+export function playAudio(
+  url: string,
+  onEnded?: () => void,
+  onPlaybackStart?: () => void,
+): () => void {
   const audio = new Audio(url)
   if (onEnded) audio.onended = onEnded
+  if (onPlaybackStart) audio.onplay = onPlaybackStart
   void audio.play().catch(() => {
     /* autoplay may be blocked; caller can retry on user gesture */
   })
   return () => {
     audio.onended = null
+    audio.onplay = null
     audio.pause()
     audio.currentTime = 0
   }
@@ -170,6 +324,9 @@ export function streamSpeak(options: StreamSpeakOptions): StreamSpeakHandle {
 
     const source = ctx.createBufferSource()
     source.buffer = buffer
+    // Keep Web Audio at its native, fixed rate. Explicitly setting this is
+    // important when a source is scheduled after a delayed streaming chunk.
+    source.playbackRate.value = 1
     source.connect(ctx.destination)
     const now = ctx.currentTime
     const startAt = Math.max(now, nextStartTime)

@@ -100,6 +100,7 @@ class GraphNodes:
             goal=state["goal"],
             original_problem_id=state.get("original_problem_id"),
             original_problem_description=state.get("original_problem_description"),
+            preferred_language=state.get("preferred_language") or "English",
             experience_level=state.get("experience_level"),
         )
         try:
@@ -159,6 +160,7 @@ class GraphNodes:
             "response": {
                 "kind": "teacher_response",
                 "text": resp.text,
+                "display_text": resp.display_text,
                 "board": [b.model_dump(mode="json") for b in resp.board],
                 "ui_action": (
                     resp.ui_action.model_dump(mode="json") if resp.ui_action else None

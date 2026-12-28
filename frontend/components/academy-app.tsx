@@ -129,29 +129,35 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
     const activeProfile = profileOverride ?? profile
     try {
       const domain =
-        activeProfile.track === 'maths'
+        activeProfile.domain ??
+        (activeProfile.track === 'maths'
           ? 'mathematics'
           : activeProfile.track === 'coding'
             ? 'coding'
             : activeProfile.track === 'public_speaking'
               ? 'public_speaking'
-              : 'language'
+              : 'language')
       // For the language track, use the learner's chosen language (not a
       // hardcoded 'kannada') so the curriculum matches what they asked for.
-      const langCode = getStoredLanguage()
+      const langCode = activeProfile.targetLanguage ?? getStoredLanguage()
       const langName =
         LANGUAGES.find((l) => l.code === langCode)?.label?.toLowerCase() ?? 'kannada'
       const topic =
-        activeProfile.track === 'kannada'
+        activeProfile.topic ??
+        (activeProfile.track === 'kannada'
           ? langName
           : activeProfile.track === 'maths'
             ? 'mathematics'
-            : activeProfile.track
+            : activeProfile.track)
       const res = await api.createPlan({
         domain,
         topic,
         goal: activeProfile.goal,
+        original_problem_id: activeProfile.originalProblemId,
         original_problem_description: activeProfile.goal,
+        experience_level: activeProfile.level,
+        preferred_language: langCode,
+        replace_existing: true,
       })
       const modules = typeof res.modules === 'number' ? res.modules : 0
       const gyms = typeof res.gyms === 'number' ? res.gyms : 0
@@ -322,6 +328,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           onModuleComplete={completeModule}
           moduleId={activeModule?.id ?? null}
           moduleName={activeModule?.name ?? null}
+          isLanguageCourse={profile.track === 'kannada'}
         />
       )}
 

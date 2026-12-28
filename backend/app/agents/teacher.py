@@ -109,7 +109,8 @@ def _system_prompt(
         "LANGUAGE RULE: when the learner is learning a language, write explanations, "
         "scenarios and instructions in ENGLISH. Only the target-language phrases, "
         "vocabulary and example sentences (the manuscript) should be in the target "
-        "language. Never write whole explanations in the target language.",
+        "language. Never write whole explanations in the target language. Whenever "
+        "you use target-language script, put a Latin transliteration immediately beside it.",
         "You may optionally request ONE learner-facing UI tool from the registry below, "
         "or none if a tool would not help. Never invent tool IDs or UI code.",
         "You do not finalise scores, set pass/fail, unlock Gyms or award badges.",
@@ -118,6 +119,14 @@ def _system_prompt(
         "restating the question. One idea per reply. If a list helps, use at most 3 "
         "short bullets. Get to the point immediately.",
     ]
+
+    if inp.stage in ("academy", "gym"):
+        parts.append(
+            "Provide display_text as the same reply in readable Latin-letter "
+            "transliteration, preserving its language, meaning and English words. "
+            "Do not translate or repeat native script in display_text. Keep text "
+            "as the original spoken reply for speech synthesis."
+        )
 
     if inp.assessment_active:
         parts.append(
@@ -131,6 +140,12 @@ def _system_prompt(
             f"topic={persona.learning_topic}; preferred_language={persona.preferred_language}; "
             f"experience_level={persona.experience_level or 'unknown'}."
         )
+        if persona.learning_domain == "language" and inp.stage == "academy":
+            parts.append(
+                "For this Academy reply, use ENGLISH for all narration and explanation "
+                "even if preferred_language is the target language. Keep target-language "
+                "examples short and always pair them with Latin transliteration."
+            )
     if teacher is not None:
         parts.append(
             f"Teaching style: {teacher.teaching_style}; pace={teacher.pace}; "
@@ -281,6 +296,7 @@ class Teacher:
 
         return TeacherResponse(
             text=draft.text,
+            display_text=draft.display_text,
             board=draft.board,
             ui_action=ui_action,
             question=draft.question,
@@ -297,6 +313,7 @@ class Teacher:
         module_id: str | None = None,
         module_name: str | None = None,
         language: str = "English",
+        adaptation: str | None = None,
     ) -> LessonDraft:
         """Generate a live lesson (segments of Sage speech + board blocks).
 
@@ -368,6 +385,16 @@ class Teacher:
             else "- Write explanations in English.\n"
         )
 
+        adaptation_rule = (
+            "- IMPORTANT learner accessibility adjustment: rebuild the entire lesson "
+            f"around this request: {adaptation.strip()}\n"
+            "- Keep Sage's narration and every explanatory board block in English. "
+            "For every target-language phrase, use a phrase block with native script, "
+            "Latin romanization and English meaning.\n"
+            if adaptation and adaptation.strip()
+            else ""
+        )
+
         system = (
             "You are Sage, the learner's teacher in Talim. Create a rich, detailed live "
             "lesson as JSON matching the schema.\n"
@@ -383,6 +410,7 @@ class Teacher:
             "- Teach one concept step by step, with a concrete worked example and a short check question.\n"
             f"- Domain guidance: {domain_guidance}\n"
             f"{language_rule}"
+            f"{adaptation_rule}"
             "- Do not invent facts about the learner. Keep it focused and practical.\n"
             "- Each 'sage' line should be 3-4 full sentences (about 55-80 words) that "
             "explain the idea clearly and warmly — enough detail to actually teach, not a "

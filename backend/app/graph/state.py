@@ -40,6 +40,7 @@ class GraphState(TypedDict, total=False):
     original_problem_id: str | None
     original_problem_description: str | None
     experience_level: str | None
+    preferred_language: str | None
 
     # Evaluator payload
     attempt_id: str

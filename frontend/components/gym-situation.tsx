@@ -9,7 +9,7 @@ import { LanguageSelect } from '@/components/language-select'
 import { QuadraticPlot, formatQuadratic } from '@/components/quadratic-plot'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { startRecording, streamSpeak, type Recorder } from '@/lib/voice'
+import { startLiveVoice, streamSpeak, type LiveVoice } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 function formatTime(totalSeconds: number) {
@@ -119,6 +119,8 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   const [situationIndex, setSituationIndex] = useState(0)
   const [input, setInput] = useState('')
   const [micOn, setMicOn] = useState(false)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [answers, setAnswers] = useState<string[]>([])
   const [npcThinking, setNpcThinking] = useState(false)
@@ -139,7 +141,8 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   const [code, setCode] = useState('')
   const [mathGuess, setMathGuess] = useState<[number, number] | null>(null)
   const [mathRevealed, setMathRevealed] = useState(false)
-  const recorderRef = useRef<Recorder | null>(null)
+  const recorderRef = useRef<LiveVoice | null>(null)
+  const voiceAbortRef = useRef<AbortController | null>(null)
   const sessionIdRef = useRef(`gym-${Math.random().toString(36).slice(2, 10)}`)
   const stopAudioRef = useRef<(() => void) | null>(null)
   const startedKeyRef = useRef<string>('')
@@ -182,6 +185,8 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   useEffect(() => {
     return () => {
       stopAudioRef.current?.()
+      voiceAbortRef.current?.abort()
+      recorderRef.current?.cancel()
     }
   }, [])
 
@@ -204,8 +209,8 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   }, [])
 
   const pushNpc = useCallback(
-    (text: string) => {
-      setMessages((prev) => [...prev, { id: nextId(), role: 'npc', text }])
+    (text: string, displayText?: string) => {
+      setMessages((prev) => [...prev, { id: nextId(), role: 'npc', text: displayText || text }])
       speakNpc(text)
     },
     [speakNpc],
@@ -226,7 +231,7 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
         situation_id: situation.id,
       })
       const text = res.text?.trim()
-      pushNpc(text || localOpener(situation))
+      pushNpc(text || localOpener(situation), res.display_text?.trim())
     } catch {
       pushNpc(localOpener(situation))
     } finally {
@@ -243,6 +248,9 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   }, [situationKey, situation, startConversation])
 
   function endRound() {
+    voiceAbortRef.current?.abort()
+    recorderRef.current?.cancel()
+    recorderRef.current = null
     setMicOn(false)
     stopAudioRef.current?.()
     setFinished(true)
@@ -304,8 +312,8 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
     }
   }
 
-  async function send() {
-    const text = input.trim()
+  async function send(raw?: string) {
+    const text = (raw ?? input).trim()
     if (!text || finished || npcThinking) return
     setInput('')
     setMicOn(false)
@@ -322,7 +330,7 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
         situation_id: situation?.id,
       })
       const reply = res.text?.trim()
-      if (reply) pushNpc(reply)
+      if (reply) pushNpc(reply, res.display_text?.trim())
     } catch {
       /* backend offline — the answer is still recorded locally */
     } finally {
@@ -331,30 +339,43 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   }
 
   async function toggleVoice() {
-    if (finished) return
+    if (finished || voiceBusy || npcThinking) return
     if (micOn) {
-      setMicOn(false)
-      const rec = recorderRef.current
-      recorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.transcribe(blob, getStoredLanguage())
-        if (result.transcript) setInput(result.transcript)
-      } catch {
-        /* voice failed — text input still works */
-      }
+      recorderRef.current?.stop()
       return
     }
+    setVoiceBusy(true)
+    setVoiceError(null)
+    stopAudioRef.current?.()
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
     try {
-      recorderRef.current = await startRecording()
+      recorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: getStoredLanguage(),
+        onPartial: setInput,
+        onProcessing: () => { setMicOn(false); setVoiceBusy(true) },
+        onFinal: (text) => {
+          recorderRef.current = null
+          setMicOn(false)
+          setVoiceBusy(false)
+          if (text.trim()) void send(text)
+          else setVoiceError('I could not hear that. Please try again.')
+        },
+        onError: (message) => { recorderRef.current = null; setMicOn(false); setVoiceBusy(false); setVoiceError(message) },
+      })
       setMicOn(true)
     } catch {
-      /* mic unavailable */
+      setVoiceError('Could not start the microphone. Check permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
   function replay() {
+    voiceAbortRef.current?.abort()
+    recorderRef.current?.cancel()
+    recorderRef.current = null
     stopAudioRef.current?.()
     setMessages([])
     setAnswers([])
@@ -684,6 +705,7 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
                     <button
                       type="button"
                       onClick={() => void toggleVoice()}
+                      disabled={voiceBusy || npcThinking}
                       aria-label={micOn ? 'Stop voice input' : 'Speak your reply'}
                       aria-pressed={micOn}
                       className={cn(
@@ -701,13 +723,18 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
                     </button>
                     <button
                       type="submit"
-                      disabled={!input.trim() || npcThinking}
+                      disabled={!input.trim() || npcThinking || voiceBusy || micOn}
                       aria-label="Send your reply"
                       className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground disabled:pointer-events-none disabled:opacity-40"
                     >
                       <SendHorizontal className="size-4" aria-hidden="true" />
                     </button>
                   </form>
+                  {(voiceBusy || micOn || voiceError) && (
+                    <p role="status" className="px-4 pb-2 text-xs text-muted">
+                      {voiceError || (micOn ? 'Listening — stop speaking when finished.' : 'Connecting or processing…')}
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap gap-2 border-t-2 border-border px-4 py-3">
                     <PixelButton size="sm" onClick={endRound} disabled={answers.length === 0}>

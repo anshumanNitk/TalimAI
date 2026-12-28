@@ -5,7 +5,6 @@ import { BookOpen, Mic, Pause, Play, SendHorizontal, SkipForward, X } from 'luci
 import {
   ORDERING_FOOD_LESSON,
   SAGE_ASK_REPLIES,
-  SAGE_ASK_SAMPLES,
   type BoardBlock,
   type LessonSegment,
 } from '@/lib/academy-data'
@@ -15,10 +14,19 @@ import { ModuleTest } from '@/components/module-test'
 import { LanguageSelect } from '@/components/language-select'
 import { api } from '@/lib/api'
 import { getStoredLanguage } from '@/lib/language'
-import { playAudio, startRecording, streamSpeak, type Recorder } from '@/lib/voice'
+import { playAudio, startLiveVoice, streamSpeak, type LiveVoice } from '@/lib/voice'
 import { cn } from '@/lib/utils'
 
 const TYPE_TICK_MS = 22
+
+function requestsLanguageAccessibilityRefresh(query: string): boolean {
+  const text = query.toLowerCase()
+  return (
+    /(transliterat|roman(?:i[sz]e|ization)?|latin script)/.test(text) ||
+    /(?:don't|do not|can't|cannot|unable to).{0,36}(?:read|understand|know).{0,36}(?:language|script)/.test(text) ||
+    /(?:explain|write|speak).{0,28}english/.test(text)
+  )
+}
 
 function blockCost(block: BoardBlock): number {
   switch (block.kind) {
@@ -291,9 +299,17 @@ interface ClassroomProps {
   moduleId?: string | null
   /** Backend module name (fallback when no id). */
   moduleName?: string | null
+  /** Language courses teach phrases in the target language but narrate in English. */
+  isLanguageCourse?: boolean
 }
 
-export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: ClassroomProps) {
+export function Classroom({
+  onExit,
+  onModuleComplete,
+  moduleId,
+  moduleName,
+  isLanguageCourse = false,
+}: ClassroomProps) {
   const [lesson, setLesson] = useState<LessonSegment[]>(ORDERING_FOOD_LESSON)
   const [lessonTitle, setLessonTitle] = useState('Ordering food politely')
   const [lessonLoading, setLessonLoading] = useState(true)
@@ -304,6 +320,8 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
   const [askText, setAskText] = useState('')
   const [askReply, setAskReply] = useState<string | null>(null)
   const [listening, setListening] = useState(false)
+  const [voiceBusy, setVoiceBusy] = useState(false)
+  const [voiceError, setVoiceError] = useState<string | null>(null)
   const [audioReady, setAudioReady] = useState(false)
   const [audioDone, setAudioDone] = useState(false)
   const [notesOpen, setNotesOpen] = useState(false)
@@ -311,10 +329,13 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
   const [notesBusy, setNotesBusy] = useState(false)
   const [noteListening, setNoteListening] = useState(false)
   const [noteText, setNoteText] = useState('')
+  const [lessonRevision, setLessonRevision] = useState(0)
+  const [lessonAdaptation, setLessonAdaptation] = useState<string | null>(null)
   const voiceTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const recorderRef = useRef<Recorder | null>(null)
-  const noteRecorderRef = useRef<Recorder | null>(null)
-  const sampleIndex = useRef(0)
+  const recorderRef = useRef<LiveVoice | null>(null)
+  const noteRecorderRef = useRef<LiveVoice | null>(null)
+  const voiceAbortRef = useRef<AbortController | null>(null)
+  const noteAbortRef = useRef<AbortController | null>(null)
   const sessionIdRef = useRef(`classroom-${Math.random().toString(36).slice(2, 10)}`)
   const stopAudioRef = useRef<(() => void) | null>(null)
   const spokenSegRef = useRef<number>(-1)
@@ -328,6 +349,7 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
   const isLast = pos.seg === lesson.length - 1
   const paused = manualPaused || askPaused
   const speaking = phase === 'lesson' && !paused && !typedDone
+  const narrationLanguage = isLanguageCourse ? 'en-IN' : getStoredLanguage()
 
   // Load a generated lesson for the learner's current module.
   useEffect(() => {
@@ -338,7 +360,10 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
         const res = await api.generateLesson({
           module_id: moduleId ?? null,
           module_name: moduleName ?? null,
+          // This remains the target language for phrase blocks. Narration is
+          // deliberately controlled separately below.
           language: getStoredLanguage(),
+          adaptation: lessonAdaptation,
         })
         if (cancelled || !res.segments?.length) return
         const mapped: LessonSegment[] = res.segments.map((s, i) => ({
@@ -376,7 +401,8 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
               return { kind: 'facts', items: facts } as BoardBlock
             }
             if (b.kind === 'phrase') {
-              // Phrase blocks show native script + romanization + English.
+              // The API guarantees romanization, but keep the UI defensive so
+              // native script is never silently rendered as an empty block.
               const rec = b as { kn?: unknown; roman?: unknown; en?: unknown; text?: unknown }
               return {
                 kind: 'phrase',
@@ -401,7 +427,7 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
     return () => {
       cancelled = true
     }
-  }, [moduleId, moduleName])
+  }, [moduleId, moduleName, lessonRevision, lessonAdaptation])
 
   // Speak Sage's line for the current segment via Bulbul TTS.
   // Streaming is the default path; complete-file TTS is the fallback.
@@ -410,8 +436,8 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
     if (phase !== 'lesson' || paused || lessonLoading) return
     if (spokenSegRef.current === pos.seg) return
     spokenSegRef.current = pos.seg
-    // Text types immediately; audio streams in parallel so content never stalls.
-    setAudioReady(true)
+    // The board begins revealing with the first audible speech chunk.
+    setAudioReady(false)
     setAudioDone(false)
     // Record Sage's line in the lesson transcript for note-taking.
     transcriptRef.current.push({ role: 'sage', text: segment.sage })
@@ -422,16 +448,18 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
       if (cancelled || fellBack) return
       fellBack = true
       try {
-        const res = await api.speak(segment.sage, getStoredLanguage())
+        const res = await api.speak(segment.sage, narrationLanguage)
         if (cancelled || !res.audio_ref) {
+          setAudioReady(true)
           setAudioDone(true)
           return
         }
         stopAudioRef.current = playAudio(api.audioUrl(res.audio_ref), () => {
           setAudioDone(true)
-        })
+        }, () => setAudioReady(true))
       } catch {
         /* TTS unavailable — text still shows */
+        setAudioReady(true)
         setAudioDone(true)
       }
     }
@@ -439,13 +467,17 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
     // Safety net: only fires if audio never starts (e.g. a silent hang), so a
     // long explanation that is still being spoken is never skipped.
     let stallTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
-      if (!cancelled) setAudioDone(true)
+      if (!cancelled) {
+        setAudioReady(true)
+        setAudioDone(true)
+      }
     }, 15000)
 
     const handle = streamSpeak({
       text: segment.sage,
-      languageCode: getStoredLanguage(),
+      languageCode: narrationLanguage,
       onPlaybackStart: () => {
+        setAudioReady(true)
         // Audio is actually playing — cancel the "never started" safety net so
         // a long explanation is never cut off mid-sentence.
         if (stallTimer) {
@@ -467,12 +499,16 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
       if (stallTimer) clearTimeout(stallTimer)
       handle.stop()
     }
-  }, [phase, paused, pos.seg, segment.sage, lessonLoading])
+  }, [phase, paused, pos.seg, segment.sage, lessonLoading, narrationLanguage])
 
   // Stop audio on unmount.
   useEffect(() => {
     return () => {
       stopAudioRef.current?.()
+      voiceAbortRef.current?.abort()
+      noteAbortRef.current?.abort()
+      recorderRef.current?.cancel()
+      noteRecorderRef.current?.cancel()
     }
   }, [])
 
@@ -515,11 +551,10 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
     setPos((p) => ({ seg: Math.min(lesson.length - 1, p.seg + 1), chars: 0 }))
   }
 
-  async function submitAsk() {
-    const query = askText.trim()
+  async function submitAsk(rawQuery?: string) {
+    const query = (rawQuery ?? askText).trim()
     if (!query) return
     setAskText('')
-    setAskPaused(true)
     setListening(false)
     if (voiceTimer.current) clearTimeout(voiceTimer.current)
     // Pause the lecture and stop Sage's current audio while answering the doubt.
@@ -527,16 +562,36 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
     stopAudioRef.current = null
     transcriptRef.current.push({ role: 'learner', text: query })
 
+    // A request to make a language lesson readable changes the lesson itself,
+    // rather than being answered in the transient doubt panel.
+    if (isLanguageCourse && requestsLanguageAccessibilityRefresh(query)) {
+      setAskReply(null)
+      setAskPaused(false)
+      setManualPaused(false)
+      setAudioReady(false)
+      setAudioDone(false)
+      setLessonLoading(true)
+      setLessonAdaptation(query)
+      setLessonRevision((revision) => revision + 1)
+      return
+    }
+
+    setAskPaused(true)
+
     let answer: string | null = null
+    let displayAnswer: string | null = null
     // Ask the real Teacher agent first; fall back to the local reply if offline.
     try {
       const res = await api.teacherTurn({
         session_id: sessionIdRef.current,
         message: query,
-        language: getStoredLanguage(),
+        language: narrationLanguage,
         stage: 'academy',
       })
-      if (res.text) answer = res.text
+      if (res.text) {
+        answer = res.text
+        displayAnswer = res.display_text || res.text
+      }
     } catch {
       /* backend offline — use the local reply below */
     }
@@ -544,17 +599,17 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
       const match = SAGE_ASK_REPLIES.find((r) => r.match.test(query))
       answer =
         match?.text ??
-        "Good question. In this lesson the rule is simple: thing first, ಕೊಡಿ last. Try 'ondu chahā kodi' next."
+        "Good question. In this lesson the rule is simple: thing first, kodi last. Try 'ondu chahā kodi' next."
     }
-    setAskReply(answer)
+    setAskReply(displayAnswer || answer)
 
     // Speak the answer aloud (streaming TTS, complete-file fallback).
     const handle = streamSpeak({
       text: answer,
-      languageCode: getStoredLanguage(),
+      languageCode: narrationLanguage,
       onError: () => {
         void api
-          .speak(answer as string, getStoredLanguage())
+          .speak(answer as string, narrationLanguage)
           .then((spoken) => {
             if (spoken.audio_ref) stopAudioRef.current = playAudio(api.audioUrl(spoken.audio_ref))
           })
@@ -608,55 +663,66 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
   /** Dictate a note with Sarvam Dictate (voice → clean text). */
   async function toggleNoteVoice() {
     if (noteListening) {
-      setNoteListening(false)
-      const rec = noteRecorderRef.current
-      noteRecorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.dictate(blob, getStoredLanguage())
-        const text = (result.text || result.transcript || '').trim()
-        if (text) setNoteText((prev) => (prev ? `${prev} ${text}` : text))
-      } catch {
-        /* dictation failed — typing still works */
-      }
+      noteRecorderRef.current?.stop()
       return
     }
+    if (voiceBusy) return
+    setVoiceBusy(true)
+    const previous = noteText.trim()
+    const update = (text: string) => setNoteText([previous, text].filter(Boolean).join(' '))
+    const controller = new AbortController()
+    noteAbortRef.current = controller
     try {
-      noteRecorderRef.current = await startRecording()
+      noteRecorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: narrationLanguage,
+        onPartial: update,
+        onProcessing: () => { setNoteListening(false); setVoiceBusy(true) },
+        onFinal: (text) => { update(text); noteRecorderRef.current = null; setNoteListening(false); setVoiceBusy(false) },
+        onError: (message) => { setVoiceError(message); noteRecorderRef.current = null; setNoteListening(false); setVoiceBusy(false) },
+      })
       setNoteListening(true)
     } catch {
       setNoteListening(false)
+      setVoiceError('Could not start the microphone. Check permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
   async function toggleVoice() {
+    if (voiceBusy) return
     if (listening) {
-      // Stop recording and transcribe with Saaras v4.
-      setListening(false)
-      const rec = recorderRef.current
-      recorderRef.current = null
-      if (!rec) return
-      try {
-        const blob = await rec.stop()
-        const result = await api.transcribe(blob, getStoredLanguage())
-        if (result.transcript) setAskText(result.transcript)
-      } catch {
-        // Voice failed — keep text input working.
-      }
+      recorderRef.current?.stop()
       return
     }
+    setVoiceBusy(true)
+    setVoiceError(null)
+    stopAudioRef.current?.()
+    setManualPaused(true)
+    const controller = new AbortController()
+    voiceAbortRef.current = controller
     try {
-      recorderRef.current = await startRecording()
+      recorderRef.current = await startLiveVoice({
+        signal: controller.signal,
+        languageCode: narrationLanguage,
+        onPartial: setAskText,
+        onProcessing: () => { setListening(false); setVoiceBusy(true) },
+        onFinal: (text) => {
+          recorderRef.current = null
+          setListening(false)
+          setVoiceBusy(false)
+          if (text.trim()) void submitAsk(text)
+          else setVoiceError('I could not hear that. Please try again.')
+        },
+        onError: (message) => { recorderRef.current = null; setListening(false); setVoiceBusy(false); setVoiceError(message) },
+      })
       setListening(true)
     } catch {
-      // Mic unavailable/denied — fall back to a sample so the UI still works.
-      setListening(true)
-      voiceTimer.current = setTimeout(() => {
-        setAskText(SAGE_ASK_SAMPLES[sampleIndex.current % SAGE_ASK_SAMPLES.length])
-        sampleIndex.current += 1
-        setListening(false)
-      }, 1900)
+      setListening(false)
+      setVoiceError('Could not start the microphone. Check permission and try again.')
+    } finally {
+      setVoiceBusy(false)
     }
   }
 
@@ -877,6 +943,7 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
                 <button
                   type="button"
                   onClick={toggleVoice}
+                  disabled={voiceBusy}
                   aria-label={listening ? 'Stop voice input' : 'Ask by voice'}
                   aria-pressed={listening}
                   title="Voice input · Kannada (kn-IN)"
@@ -891,12 +958,14 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
                 </button>
                 <button
                   type="submit"
+                  disabled={listening || voiceBusy}
                   aria-label="Send question to Sage"
                   className="flex size-9 shrink-0 cursor-pointer items-center justify-center border-2 border-primary bg-primary text-primary-foreground pixel-shadow-sm transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
                 >
                   <SendHorizontal className="size-4" aria-hidden="true" />
                 </button>
               </form>
+              {(voiceBusy || listening || voiceError) && <p role="status" className="mt-2 text-xs text-muted">{voiceError || (listening ? 'Listening — stop speaking when finished.' : 'Connecting or processing…')}</p>}
               <p className="mt-1.5 hidden font-display text-[8px] tracking-[0.14em] text-muted uppercase lg:block">
                 Type or speak · Voice by Sarvam AI · kn-IN
               </p>
@@ -965,6 +1034,7 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
                     <button
                       type="button"
                       onClick={() => void toggleNoteVoice()}
+                      disabled={voiceBusy}
                       aria-label={noteListening ? 'Stop dictation' : 'Dictate a note'}
                       aria-pressed={noteListening}
                       className={cn(
@@ -985,6 +1055,7 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
                       Save notes
                     </PixelButton>
                   </div>
+                  {(voiceBusy || noteListening || voiceError) && <p role="status" className="mt-2 text-xs text-muted">{voiceError || (noteListening ? 'Listening — stop speaking when finished.' : 'Connecting or processing…')}</p>}
                 </div>
               </div>
             </aside>
