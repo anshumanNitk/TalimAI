@@ -205,6 +205,7 @@ export function GymRoundView({ gym, profile, onExit, onCleared }: GymRoundProps)
       recorderRef.current = await startLiveVoice({
         signal: controller.signal,
         languageCode: getStoredLanguage(),
+        onCapturing: () => setMicOn(true),
         onPartial: setInput,
         onProcessing: () => { setMicOn(false); setVoiceBusy(true) },
         onFinal: (text) => { recorderRef.current = null; setMicOn(false); setVoiceBusy(false); if (text.trim()) void send(text); else setVoiceError('I could not hear that. Please try again.') },

@@ -353,6 +353,7 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
       recorderRef.current = await startLiveVoice({
         signal: controller.signal,
         languageCode: getStoredLanguage(),
+        onCapturing: () => setMicOn(true),
         onPartial: setInput,
         onProcessing: () => { setMicOn(false); setVoiceBusy(true) },
         onFinal: (text) => {

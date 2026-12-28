@@ -256,6 +256,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
       recorderRef.current = await startLiveVoice({
         signal: controller.signal,
         languageCode: getStoredLanguage(),
+        onCapturing: () => setRecording(true),
         onPartial: update,
         onProcessing: () => { setRecording(false); setVoiceBusy(true) },
         onFinal: (text) => { if (text.trim()) update(text); recorderRef.current = null; setRecording(false); setVoiceBusy(false); if (!text.trim()) setVoiceError('I could not hear that. Please try again.') },

@@ -24,29 +24,28 @@ export interface LiveVoice {
 export async function startLiveVoice(options: {
   languageCode?: string
   signal?: AbortSignal
+  /** Called as soon as local microphone audio is being captured. */
+  onCapturing?: () => void
   onPartial: (text: string) => void
   onFinal: (text: string) => void
   onProcessing?: () => void
   onError: (message: string) => void
 }): Promise<LiveVoice> {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone unavailable.')
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-  })
-  if (options.signal?.aborted) {
-    stream.getTracks().forEach((track) => track.stop())
-    throw new DOMException('Voice capture cancelled.', 'AbortError')
-  }
+  if (options.signal?.aborted) throw new DOMException('Voice capture cancelled.', 'AbortError')
+  let stream: MediaStream | null = null
   let context: AudioContext | null = null
   let socket: WebSocket | null = null
   let stopped = false
   let manualStop = false
   let processor: ScriptProcessorNode | null = null
   let timeout: ReturnType<typeof setTimeout> | null = null
+  let ready = false
+  const pendingAudio: ArrayBuffer[] = []
   const cleanup = () => {
     if (timeout) clearTimeout(timeout)
     processor?.disconnect()
-    stream.getTracks().forEach((track) => track.stop())
+    stream?.getTracks().forEach((track) => track.stop())
     if (context && context.state !== 'closed') void context.close()
     socket?.close()
   }
@@ -54,13 +53,12 @@ export async function startLiveVoice(options: {
   try {
     const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!Ctor) throw new Error('Live microphone audio is unavailable in this browser.')
+    // Start the network handshake and browser permission request together.
     context = new Ctor()
-    await context.resume()
     socket = new WebSocket(`${wsBase()}/api/voice/listen`)
     const ws = socket
     const audioContext = context
-    await new Promise<void>((resolve, reject) => {
-      let ready = false
+    const connection = new Promise<void>((resolve, reject) => {
       const setupTimeout = setTimeout(() => reject(new Error('Live voice connection timed out.')), 12000)
       options.signal?.addEventListener('abort', () => {
         cancel()
@@ -80,6 +78,8 @@ export async function startLiveVoice(options: {
         if (message.event === 'session.begin') {
           ready = true
           clearTimeout(setupTimeout)
+          for (const chunk of pendingAudio) ws.send(chunk)
+          pendingAudio.length = 0
           resolve()
         } else if (message.event === 'transcript.partial') {
           options.onPartial(message.text || '')
@@ -114,10 +114,19 @@ export async function startLiveVoice(options: {
         }
       }
     })
+    // The permission dialog may remain open longer than the network timeout.
+    // Mark early rejection handled; it is still reported when awaited below.
+    void connection.catch(() => {})
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    })
+    if (stopped || options.signal?.aborted) throw new DOMException('Voice capture cancelled.', 'AbortError')
+    await audioContext.resume()
+    if (stopped || options.signal?.aborted) throw new DOMException('Voice capture cancelled.', 'AbortError')
     const input = audioContext.createMediaStreamSource(stream)
     processor = audioContext.createScriptProcessor(4096, 1, 1)
     processor.onaudioprocess = (event) => {
-      if (stopped || manualStop || ws.readyState !== WebSocket.OPEN) return
+      if (stopped || manualStop) return
       const samples = event.inputBuffer.getChannelData(0)
       const ratio = audioContext.sampleRate / 16000
       const output = new Int16Array(Math.floor(samples.length / ratio))
@@ -125,10 +134,14 @@ export async function startLiveVoice(options: {
         const value = Math.max(-1, Math.min(1, samples[Math.floor(i * ratio)]))
         output[i] = value < 0 ? value * 32768 : value * 32767
       }
-      ws.send(output.buffer)
+      if (ready && ws.readyState === WebSocket.OPEN) ws.send(output.buffer)
+      else pendingAudio.push(output.buffer)
     }
     input.connect(processor)
     processor.connect(audioContext.destination)
+    options.onCapturing?.()
+    await connection
+    if (stopped || options.signal?.aborted) throw new DOMException('Voice capture cancelled.', 'AbortError')
     timeout = setTimeout(() => {
       if (!stopped) {
         stopped = true

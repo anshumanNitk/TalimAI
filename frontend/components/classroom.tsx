@@ -676,6 +676,7 @@ export function Classroom({
       noteRecorderRef.current = await startLiveVoice({
         signal: controller.signal,
         languageCode: narrationLanguage,
+        onCapturing: () => setNoteListening(true),
         onPartial: update,
         onProcessing: () => { setNoteListening(false); setVoiceBusy(true) },
         onFinal: (text) => { update(text); noteRecorderRef.current = null; setNoteListening(false); setVoiceBusy(false) },
@@ -706,6 +707,7 @@ export function Classroom({
       recorderRef.current = await startLiveVoice({
         signal: controller.signal,
         languageCode: narrationLanguage,
+        onCapturing: () => setListening(true),
         onPartial: setAskText,
         onProcessing: () => { setListening(false); setVoiceBusy(true) },
         onFinal: (text) => {

@@ -409,6 +409,7 @@ export function Onboarding({
       recorderRef.current = await startLiveVoice({
         signal: controller.signal,
         languageCode: speakLang,
+        onCapturing: () => setListening(true),
         onPartial: setChatText,
         onProcessing: () => { setListening(false); setVoiceBusy(true) },
         onFinal: (text) => {
@@ -727,7 +728,7 @@ export function Onboarding({
                     </button>
                   </form>
                   <p className="mt-1.5 font-display text-[8px] tracking-[0.14em] text-muted/80 uppercase">
-                    {voiceBusy ? 'Connecting or processing…' : listening ? 'Listening · stop speaking when finished' : micOn ? 'Tap mic and speak, or type' : 'Type your answer'}
+                    {listening ? 'Listening · stop speaking when finished' : voiceBusy ? 'Connecting or processing…' : micOn ? 'Tap mic and speak, or type' : 'Type your answer'}
                   </p>
                   {voiceError && <p role="alert" className="mt-2 text-xs text-destructive">{voiceError}</p>}
                 </div>
