@@ -175,11 +175,17 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   }
 
   function completeModule() {
-    setDoneModules((prev) => (prev.includes('m04') ? prev : [...prev, 'm04']))
-    setXp((value) => value + MODULE_TEST_XP)
-    flashNotice(`Module 04 cleared · +${MODULE_TEST_XP} XP`)
-    // Persist Academy completion in the backend (mastery only — never Gym badges).
+    // The module the learner just cleared is the first not-completed backend
+    // module (the one the classroom was teaching). Use its real number/name in
+    // the toast instead of a hardcoded "Module 04".
     const currentModule = backendModules.find((m) => m.status !== 'completed')
+    const moduleNumber = currentModule
+      ? String(currentModule.order).padStart(2, '0')
+      : '01'
+    const moduleLabel = currentModule?.name ?? 'Module'
+    setXp((value) => value + MODULE_TEST_XP)
+    flashNotice(`Module ${moduleNumber} · ${moduleLabel} cleared · +${MODULE_TEST_XP} XP`)
+    // Persist Academy completion in the backend (mastery only — never Gym badges).
     if (currentModule) {
       void api
         .completeModule(currentModule.id, 0.9)

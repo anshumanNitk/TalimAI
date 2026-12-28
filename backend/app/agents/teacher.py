@@ -99,6 +99,7 @@ def _system_prompt(
     curriculum: m.Curriculum | None,
     recent: list[m.ConversationMessage],
     capabilities: list[dict[str, Any]],
+    situation: m.Situation | None = None,
 ) -> str:
     parts: list[str] = [
         "You are Sage, the learner's teacher in Talim. You are one consistent teacher "
@@ -155,6 +156,17 @@ def _system_prompt(
         parts.append(f"Current gym id: {inp.gym_id}.")
     if inp.situation_id:
         parts.append(f"Current situation id: {inp.situation_id}.")
+    if situation is not None:
+        parts.append(
+            "CURRENT SITUATION (stay strictly inside this scene — do not switch "
+            "to a different place or topic):\n"
+            f"- Title: {situation.title}\n"
+            f"- Scenario: {situation.scenario}\n"
+            f"- Task: {situation.task}\n"
+            "Play the person who belongs to THIS scenario (e.g. a waiter in a "
+            "restaurant, an auto driver in a cab, an interviewer in an interview). "
+            "Never mention a different setting."
+        )
 
     if recent:
         lines = [f"{msg.role}: {msg.content}" for msg in recent[-6:]]
@@ -183,12 +195,20 @@ class Teacher:
         recent = await repo.list_recent_messages(
             session, inp.user_id, inp.session_id, limit=10
         )
+        situation: m.Situation | None = None
+        if inp.situation_id:
+            definition = await repo.get_definition_for_user(
+                session, inp.user_id, inp.situation_id
+            )
+            if definition and definition[0] == "situation":
+                situation = m.Situation.model_validate(definition[1])
         return {
             "persona": persona,
             "teacher": teacher,
             "original_problem": original_problem,
             "curriculum": curriculum,
             "recent": recent,
+            "situation": situation,
         }
 
     # -- generation -------------------------------------------------------
@@ -208,6 +228,7 @@ class Teacher:
             curriculum=context["curriculum"],
             recent=context["recent"],
             capabilities=capabilities,
+            situation=context.get("situation"),
         )
         draft = self._sarvam.invoke_structured(
             [
@@ -323,9 +344,10 @@ class Teacher:
                 "inputs/outputs. Walk through the code line by line."
             ),
             "language": (
-                "Teach real phrases and patterns. Use 'rule' blocks for the pattern "
-                "and 'bullets' for examples. Put the target-language phrase in the "
-                "phrase itself, but explain it in English."
+                "Teach real phrases and patterns. Use 'phrase' blocks for every "
+                "target-language phrase: set kn = the phrase in native script, "
+                "roman = its romanization, en = the English meaning. Use 'rule' "
+                "blocks for the pattern and 'bullets' for examples. Explain in English."
             ),
             "public_speaking": (
                 "Teach delivery technique with concrete example lines. Use 'rule' "
@@ -354,7 +376,10 @@ class Teacher:
             "and 3 to 5 board blocks.\n"
             "- Board block kinds: kicker (small label), title, note (a full explanatory "
             "sentence or two), rule (a key rule/pattern), eq (formula), code (snippet), "
-            "bullets (items: list of strings), facts (items: list of {label, value} objects).\n"
+            "bullets (items: list of strings), facts (items: list of {label, value} objects), "
+            "phrase (kn = native script, roman = romanization, en = English meaning).\n"
+            "- For language lessons, ALWAYS show native script AND romanization together "
+            "(use 'phrase' blocks) so a beginner can read both.\n"
             "- Teach one concept step by step, with a concrete worked example and a short check question.\n"
             f"- Domain guidance: {domain_guidance}\n"
             f"{language_rule}"
@@ -450,7 +475,12 @@ class Teacher:
                 "Use kind='choice' for 2 questions (conversational options in the "
                 "target language with the answer_index set) and kind='type' for 1 "
                 "question (fill in the missing word/phrase). Keep prompts in English "
-                "and the target-language phrases in the target language."
+                "and the target-language phrases in the target language. "
+                "MANDATORY for beginners: for EVERY choice question you MUST fill "
+                "option_romans with the romanization of each option (same order and "
+                "same length as options — never leave it empty). For EVERY type "
+                "question you MUST fill answers (native script) AND answer_romans "
+                "(romanized variants) so a beginner can answer in either script."
             ),
         }.get(domain, "Use kind='choice' for all questions.")
 
@@ -470,8 +500,10 @@ class Teacher:
             "module below.\n"
             f"- Domain tool rule: {domain_rules}\n"
             f"{language_rule}"
-            "- For kind='choice': provide 3-4 options and set answer_index (0-based).\n"
-            "- For kind='type': provide accepted answers in 'answers' (lowercase).\n"
+            "- For kind='choice': provide 3-4 options and set answer_index (0-based). "
+            "For language tests also set option_romans (romanization of each option).\n"
+            "- For kind='type': provide accepted answers in 'answers' (lowercase). "
+            "For language tests also set answer_romans (romanized variants).\n"
             "- For kind='numeric': set expected_value and a small tolerance.\n"
             "- For kind='code': provide starter_code and language.\n"
             "- For kind='speech': provide a sample_answer.\n"

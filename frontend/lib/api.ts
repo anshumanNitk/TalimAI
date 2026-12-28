@@ -299,7 +299,14 @@ export const api = {
       module_tag: string
       segments: {
         sage: string
-        blocks: { kind: string; text?: string | null; items?: unknown[] }[]
+        blocks: {
+          kind: string
+          text?: string | null
+          items?: unknown[]
+          kn?: string | null
+          roman?: string | null
+          en?: string | null
+        }[]
       }[]
     }>('/api/lesson', { method: 'POST', body: JSON.stringify(payload) }, userId),
 
@@ -316,8 +323,10 @@ export const api = {
         prompt: string
         helper?: string | null
         options?: string[]
+        option_romans?: string[]
         answer_index?: number | null
         answers?: string[]
+        answer_romans?: string[]
         placeholder?: string | null
         expected_value?: number | null
         tolerance?: number

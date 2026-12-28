@@ -39,6 +39,7 @@ from app.services.progression_service import ProgressionService
 from app.services.prism_service import get_prism_service
 from app.services.reset_service import reset_all_data, reset_learner_data
 from app.services.translate_service import get_translate_service
+from app.services.transliterate import transliterate as _transliterate
 from app.services.tts_stream_service import get_tts_stream_service
 from app.services.voice_service import VoiceService, get_voice_service
 
@@ -668,10 +669,23 @@ async def generate_module_test(
         raise HTTPException(
             status_code=502, detail=f"Module test generation failed: {exc}"
         ) from exc
+    # Guarantee romanization for language tests: if the model omitted
+    # option_romans, transliterate the native-script options so a beginner can
+    # always read them.
+    questions: list[dict[str, Any]] = []
+    for q in draft.questions:
+        data = q.model_dump(mode="json")
+        if data.get("kind") == "choice" and data.get("options"):
+            romans = data.get("option_romans") or []
+            if len(romans) != len(data["options"]):
+                data["option_romans"] = [
+                    _transliterate(str(opt)) for opt in data["options"]
+                ]
+        questions.append(data)
     return {
         "title": draft.title,
         "module_tag": draft.module_tag,
-        "questions": [q.model_dump(mode="json") for q in draft.questions],
+        "questions": questions,
     }
 
 

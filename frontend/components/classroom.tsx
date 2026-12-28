@@ -375,6 +375,16 @@ export function Classroom({ onExit, onModuleComplete, moduleId, moduleName }: Cl
               })
               return { kind: 'facts', items: facts } as BoardBlock
             }
+            if (b.kind === 'phrase') {
+              // Phrase blocks show native script + romanization + English.
+              const rec = b as { kn?: unknown; roman?: unknown; en?: unknown; text?: unknown }
+              return {
+                kind: 'phrase',
+                kn: String(rec.kn ?? rec.text ?? ''),
+                roman: String(rec.roman ?? ''),
+                en: String(rec.en ?? ''),
+              } as BoardBlock
+            }
             return { kind: b.kind, text: b.text ?? '' } as BoardBlock
           }),
         }))

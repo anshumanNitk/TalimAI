@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Check, Clock, Mic, RotateCcw, SendHorizontal, Trophy, X } from 'lucide-react'
 import type { Profile } from '@/lib/academy-data'
 import type { GymDefinitionView, GymSituation } from '@/lib/api'
-import { Equalizer, Panel, PixelButton, SageFace, SectionLabel, Tag } from '@/components/kit'
+import { Equalizer, Panel, PixelButton, SectionLabel, Tag } from '@/components/kit'
 import { LanguageSelect } from '@/components/language-select'
 import { QuadraticPlot, formatQuadratic } from '@/components/quadratic-plot'
 import { api } from '@/lib/api'
@@ -53,6 +53,53 @@ function readCoeffs(situation: GymSituation): { a: number; b: number; c: number 
     return typeof v === 'number' && Number.isFinite(v) ? v : fallback
   }
   return { a: num('a', 1), b: num('b', 0), c: num('c', -4) }
+}
+
+interface NpcPersona {
+  name: string
+  role: string
+  portrait: string
+}
+
+/**
+ * Derive the NPC persona for a situation from its own scenario/title, so the
+ * "Order Food" tab shows the waiter (Suresh) and "Ride Auto" shows the driver
+ * (Ravi) — never Sage's portrait and never the wrong scene.
+ */
+function npcFor(situation: GymSituation): NpcPersona {
+  const data = situation.playground?.initial_data ?? {}
+  const explicitName = typeof data.npc_name === 'string' ? data.npc_name : null
+  const explicitRole = typeof data.npc_role === 'string' ? data.npc_role : null
+  const explicitPortrait = typeof data.npc_portrait === 'string' ? data.npc_portrait : null
+
+  const haystack = `${situation.title} ${situation.scenario} ${situation.task}`.toLowerCase()
+
+  if (/(auto|taxi|cab|driver|ride|majestic|fare)/.test(haystack)) {
+    return {
+      name: explicitName ?? 'Ravi',
+      role: explicitRole ?? 'Auto driver · Bengaluru',
+      portrait: explicitPortrait ?? '/portraits/ravi.png',
+    }
+  }
+  if (/(food|eat|order|restaurant|darshini|waiter|coffee|tiffin|meal|menu|bill)/.test(haystack)) {
+    return {
+      name: explicitName ?? 'Suresh',
+      role: explicitRole ?? 'Waiter · Darshini',
+      portrait: explicitPortrait ?? '/portraits/suresh.png',
+    }
+  }
+  if (/(interview|present|speech|audience|talk|stage)/.test(haystack)) {
+    return {
+      name: explicitName ?? 'Meera',
+      role: explicitRole ?? 'Interviewer',
+      portrait: explicitPortrait ?? '/portraits/ravi.png',
+    }
+  }
+  return {
+    name: explicitName ?? 'Suresh',
+    role: explicitRole ?? 'Local guide',
+    portrait: explicitPortrait ?? '/portraits/suresh.png',
+  }
 }
 
 interface GymSituationViewProps {
@@ -105,6 +152,7 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
   const mode: GymMode = situation ? gymMode(situation) : 'conversation'
   const coeffs = situation ? readCoeffs(situation) : { a: 1, b: 0, c: -4 }
   const mathTip = { x: -coeffs.b / (2 * coeffs.a), y: coeffs.c - (coeffs.b * coeffs.b) / (4 * coeffs.a) }
+  const npc = situation ? npcFor(situation) : { name: 'Guide', role: 'Local guide', portrait: '/portraits/suresh.png' }
 
   // Seed the code editor from the situation's starter code when it changes.
   useEffect(() => {
@@ -542,11 +590,18 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
               {!finished && mode === 'conversation' && (
                 <Panel className="flex min-h-0 flex-col p-0">
                   <div className="flex items-center gap-2.5 border-b-2 border-border bg-surface-2 px-4 py-3">
-                    <SageFace size="sm" />
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={npc.portrait}
+                      alt=""
+                      width={56}
+                      height={56}
+                      className="pixelated size-10 shrink-0 border-2 border-primary object-cover"
+                    />
                     <div className="min-w-0">
-                      <SectionLabel>Live situation</SectionLabel>
+                      <SectionLabel>{npc.name}</SectionLabel>
                       <p className="mt-0.5 truncate text-[12px] leading-relaxed text-muted">
-                        {npcThinking ? 'They are responding…' : 'Reply naturally — type or speak.'}
+                        {npc.role} · {npcThinking ? 'responding…' : 'reply naturally — type or speak'}
                       </p>
                     </div>
                   </div>
@@ -559,10 +614,17 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
                     {messages.map((msg) =>
                       msg.role === 'npc' ? (
                         <div key={msg.id} className="flex items-start gap-2.5">
-                          <SageFace size="sm" />
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={npc.portrait}
+                            alt=""
+                            width={56}
+                            height={56}
+                            className="pixelated size-10 shrink-0 border-2 border-primary object-cover"
+                          />
                           <div className="min-w-0 max-w-[85%] border-2 border-border-strong bg-surface px-3 py-2">
                             <p className="font-display text-[8px] tracking-[0.14em] text-primary uppercase">
-                              In the scene
+                              {npc.name} · {npc.role}
                             </p>
                             <p className="mt-1 text-[13px] leading-relaxed text-foreground">{msg.text}</p>
                           </div>
@@ -581,7 +643,14 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
 
                     {npcThinking && (
                       <div className="flex items-start gap-2.5">
-                        <SageFace size="sm" />
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={npc.portrait}
+                          alt=""
+                          width={56}
+                          height={56}
+                          className="pixelated size-10 shrink-0 border-2 border-primary object-cover"
+                        />
                         <div className="flex items-center gap-1.5 border-2 border-border-strong bg-surface px-3 py-2.5">
                           {[0, 1, 2].map((i) => (
                             <span
@@ -656,9 +725,16 @@ export function GymSituationView({ gym, profile, onExit, onCleared }: GymSituati
               {finished && (
                 <Panel className="p-4">
                   <div className="flex items-center gap-2.5">
-                    <SageFace size="sm" />
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={npc.portrait}
+                      alt=""
+                      width={56}
+                      height={56}
+                      className="pixelated size-10 shrink-0 border-2 border-primary object-cover"
+                    />
                     <div>
-                      <SectionLabel>In the scene</SectionLabel>
+                      <SectionLabel>{npc.name}</SectionLabel>
                       <p className="mt-1 text-[13px] leading-relaxed text-foreground">
                         {submitting ? 'Checking how you handled it…' : 'Here is how you handled it.'}
                       </p>

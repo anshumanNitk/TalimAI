@@ -102,10 +102,17 @@ class TeacherDraft(AppModel):
 class LessonBlockDraft(AppModel):
     """A board block in a generated lesson."""
 
-    kind: Literal["kicker", "title", "note", "rule", "eq", "code", "bullets", "facts"]
+    kind: Literal[
+        "kicker", "title", "note", "rule", "eq", "code", "bullets", "facts", "phrase"
+    ]
     text: str | None = None
     # ``bullets`` uses list[str]; ``facts`` uses list[{label, value}].
     items: list[Any] = Field(default_factory=list)
+    # ``phrase`` blocks show the target-language phrase in native script,
+    # its romanization, and the English meaning side by side.
+    kn: str | None = None
+    roman: str | None = None
+    en: str | None = None
 
 
 class LessonSegmentDraft(AppModel):
@@ -137,9 +144,13 @@ class ModuleTestQuestionDraft(AppModel):
     helper: str | None = None
     # choice
     options: list[str] = Field(default_factory=list)
+    # Romanization for each option (same order as ``options``), for language tests.
+    option_romans: list[str] = Field(default_factory=list)
     answer_index: int | None = None
     # type / numeric
     answers: list[str] = Field(default_factory=list)
+    # Romanized variants accepted alongside native-script answers.
+    answer_romans: list[str] = Field(default_factory=list)
     placeholder: str | None = None
     expected_value: float | None = None
     tolerance: float = 0.0

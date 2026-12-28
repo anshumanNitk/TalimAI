@@ -188,7 +188,10 @@ export function Curriculum({
               <ol className="mt-3">
                 {backendModules.map((m, i) => {
                   const done = m.status === 'completed'
-                  const current = !done && (m.status === 'in_progress' || i === 0)
+                  // The first module that is not yet completed is always the
+                  // current one — so clearing Module 01 unlocks Module 02.
+                  const firstOpenIndex = backendModules.findIndex((mod) => mod.status !== 'completed')
+                  const current = !done && i === firstOpenIndex
                   const masteryPct = Math.round((m.mastery ?? 0) * 100)
                   return (
                     <li key={m.id}>

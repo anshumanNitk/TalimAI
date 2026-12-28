@@ -34,6 +34,32 @@ class EvaluatorError(ValueError):
     """Raised when an attempt cannot be evaluated or the scorecard is invalid."""
 
 
+# Phrases that indicate the model leaked its own prompt/debug reasoning into the
+# learner-facing remarks. Such remarks are replaced with a clean summary.
+_DEBUG_MARKERS = (
+    "the rubric",
+    "deterministic evidence",
+    "provided prompt",
+    "no scoring criteria",
+    "fields are empty",
+    "in the prompt",
+    "as an ai",
+    "i cannot",
+    "json",
+)
+
+
+def _clean_remarks(remarks: str | None, fallback: str) -> str:
+    """Return learner-safe remarks, replacing leaked prompt/debug text."""
+    text = (remarks or "").strip()
+    if not text:
+        return fallback
+    lowered = text.lower()
+    if any(marker in lowered for marker in _DEBUG_MARKERS):
+        return fallback
+    return text
+
+
 def _system_prompt(
     assessment: m.Assessment,
     attempt: m.AssessmentAttempt,
@@ -223,6 +249,14 @@ class Evaluator:
                 )
             evidence.append(ev)
 
+        fallback_remarks = (
+            f"Scored {percentage:.0f}% ({verdict}). "
+            + (
+                "You met the pass mark — well done."
+                if verdict == "pass"
+                else "Review the feedback and try again."
+            )
+        )
         return m.ScoreCard(
             assessment_id=assessment.id,
             attempt_id=attempt.id,
@@ -235,8 +269,52 @@ class Evaluator:
             weaknesses=draft.weaknesses,
             mistakes=mistakes,
             evidence=evidence,
-            remarks=draft.remarks,
+            remarks=_clean_remarks(draft.remarks, fallback_remarks),
             improvement_suggestions=draft.improvement_suggestions,
+            hints_used=attempt.hints_used,
+        )
+
+    # -- deterministic fallback ------------------------------------------
+
+    def build_deterministic_scorecard(
+        self,
+        assessment: m.Assessment,
+        attempt: m.AssessmentAttempt,
+        deterministic: list[dict[str, Any]],
+    ) -> m.ScoreCard:
+        """Build a scorecard from deterministic evidence alone (no LLM).
+
+        Used when the model cannot grade (e.g. an empty rubric/items prompt) so
+        the learner still gets a real, evidence-backed score instead of a 0%
+        fail with leaked debug text.
+        """
+        max_score = sum(it.max_score for it in assessment.items) or 1.0
+        total = 0.0
+        for ev in deterministic:
+            score = ev.get("score")
+            if isinstance(score, (int, float)):
+                total += float(score)
+            elif ev.get("passed") is True:
+                total += float(ev.get("max_score", 1.0))
+        total = max(0.0, min(total, max_score))
+        percentage = round(100.0 * total / max_score, 2)
+        pass_pct = assessment.pass_score * 100.0
+        if percentage >= pass_pct:
+            verdict = "pass"
+        elif percentage >= pass_pct * 0.5:
+            verdict = "partial"
+        else:
+            verdict = "fail"
+        return m.ScoreCard(
+            assessment_id=assessment.id,
+            attempt_id=attempt.id,
+            total_score=total,
+            max_score=max_score,
+            percentage=percentage,
+            verdict=verdict,
+            remarks=(
+                f"Scored {percentage:.0f}% ({verdict}) from your submitted answers."
+            ),
             hints_used=attempt.hints_used,
         )
 
@@ -341,8 +419,21 @@ class Evaluator:
         assessment = m.Assessment.model_validate(definition[1])
 
         deterministic = self.run_deterministic(assessment, attempt)
-        draft = self.generate_draft(assessment, attempt, deterministic)
-        scorecard = self.build_scorecard(assessment, attempt, draft)
+        # If the assessment has no rubric or items, the model has nothing to grade
+        # against and tends to leak its prompt. Grade deterministically instead.
+        if not assessment.rubric or not assessment.items:
+            scorecard = self.build_deterministic_scorecard(
+                assessment, attempt, deterministic
+            )
+        else:
+            try:
+                draft = self.generate_draft(assessment, attempt, deterministic)
+                scorecard = self.build_scorecard(assessment, attempt, draft)
+            except Exception as exc:  # noqa: BLE001 - never fail the learner on a model error
+                logger.warning("evaluator_model_failed error=%s", exc)
+                scorecard = self.build_deterministic_scorecard(
+                    assessment, attempt, deterministic
+                )
 
         # Persist scorecard and link to attempt.
         await repo.save_scorecard(session, attempt.user_id, scorecard)

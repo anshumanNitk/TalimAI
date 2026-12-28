@@ -258,7 +258,28 @@ class LearningDesigner:
                     raise LearningDesignerError(
                         f"{where} assessment must have stage='{stage}'."
                     )
-                return _build_assessment(s.assessment, where)
+                asmt = _build_assessment(s.assessment, where)
+                # Guarantee the evaluator always has something to grade against.
+                if not asmt.items:
+                    asmt.items = [
+                        m.AssessmentItem(
+                            prompt=s.task,
+                            response_type="text",
+                            learning_objective_ids=_resolve_objectives(
+                                s.objective_keys, where
+                            ),
+                        )
+                    ]
+                if not asmt.rubric:
+                    asmt.rubric = [
+                        m.RubricCriterion(
+                            name="Task completion",
+                            description="Completes the situation task.",
+                            weight=1.0,
+                            max_score=1.0,
+                        )
+                    ]
+                return asmt
             # Fallback: a single text item + one rubric criterion.
             return m.Assessment(
                 title=f"{s.title} assessment",

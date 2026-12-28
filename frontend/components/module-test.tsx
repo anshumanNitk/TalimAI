@@ -23,14 +23,26 @@ export interface GeneratedQuestion {
   prompt: string
   helper?: string | null
   options?: string[]
+  option_romans?: string[]
   answer_index?: number | null
   answers?: string[]
+  answer_romans?: string[]
   placeholder?: string | null
   expected_value?: number | null
   tolerance?: number
   starter_code?: string | null
   language?: string | null
   sample_answer?: string | null
+}
+
+/** Normalise a romanized answer so diacritics and spacing don't matter. */
+function normalizeRoman(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '')
 }
 
 function isCorrect(q: GeneratedQuestion, answer: string | undefined): boolean {
@@ -44,8 +56,16 @@ function isCorrect(q: GeneratedQuestion, answer: string | undefined): boolean {
       if (Number.isNaN(n) || q.expected_value === null || q.expected_value === undefined) return false
       return Math.abs(n - q.expected_value) <= (q.tolerance ?? 0.01)
     }
-    case 'type':
-      return (q.answers ?? []).some((a) => a.trim().toLowerCase() === norm)
+    case 'type': {
+      // Accept native-script answers, romanized variants, and a loose
+      // romanization match so a beginner can answer in either script.
+      const nativeMatch = (q.answers ?? []).some((a) => a.trim().toLowerCase() === norm)
+      if (nativeMatch) return true
+      const romanNorm = normalizeRoman(answer)
+      if (!romanNorm) return false
+      const romanCandidates = [...(q.answer_romans ?? []), ...(q.answers ?? [])]
+      return romanCandidates.some((a) => normalizeRoman(a) === romanNorm)
+    }
     case 'code':
     case 'speech':
       return norm.length > 0
@@ -54,14 +74,21 @@ function isCorrect(q: GeneratedQuestion, answer: string | undefined): boolean {
 
 function correctAnswerLabel(q: GeneratedQuestion): string {
   switch (q.kind) {
-    case 'choice':
-      return q.options?.[q.answer_index ?? -1] ?? '—'
+    case 'choice': {
+      const idx = q.answer_index ?? -1
+      const label = q.options?.[idx] ?? '—'
+      const roman = q.option_romans?.[idx]
+      return roman ? `${label} · ${roman}` : label
+    }
     case 'numeric':
       return q.expected_value !== null && q.expected_value !== undefined
         ? String(q.expected_value)
         : '—'
-    case 'type':
-      return q.answers?.[0] ?? '—'
+    case 'type': {
+      const native = q.answers?.[0] ?? '—'
+      const roman = q.answer_romans?.[0]
+      return roman ? `${native} · ${roman}` : native
+    }
     case 'code':
       return q.sample_answer ?? 'Any working solution'
     case 'speech':
@@ -453,7 +480,14 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
                         >
                           {selected ? <Check className="size-3.5" /> : String.fromCharCode(65 + i)}
                         </span>
-                        <span className="min-w-0 text-[15px] leading-snug text-foreground md:text-base">{option}</span>
+                        <span className="min-w-0">
+                          <span className="block text-[15px] leading-snug text-foreground md:text-base">{option}</span>
+                          {question.option_romans?.[i] && (
+                            <span className="mt-0.5 block text-[13px] leading-snug text-muted">
+                              {question.option_romans[i]}
+                            </span>
+                          )}
+                        </span>
                       </button>
                     )
                   })}
@@ -473,6 +507,9 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
                     autoComplete="off"
                     className="h-12 w-full border-2 border-primary bg-surface px-3 text-[15px] text-chalk placeholder:text-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   />
+                  <p className="mt-2 text-[12px] leading-relaxed text-muted">
+                    You can answer in native script or romanized letters.
+                  </p>
                 </div>
               )}
 
