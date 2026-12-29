@@ -13,7 +13,13 @@ I built Talim because I wanted learning to feel less like sitting through a cour
 Your teacher is **Sage**. Tell Sage what you want to learn and where you are starting from, and Talim builds a learning path around your goal. You can ask questions along the way, speak or type your answers, and take what you have learned into a Gym: a practical challenge designed to feel closer to real life.
 
 The name *Talim* comes from the Hindi and Urdu word for education. This project was built for the Sarvam AI Year-End Hackathon 2026.
-
+## Sarvam products used
+- ## Sarvam Prism identifies the subject and, for language lessons, the language you want to learn.
+- ## Sarvam 105B creates learning plans, lessons, and quizzes, answers questions, and evaluates practice attempts.
+- ## Saaras v4 transcribes your speech as you talk.
+- ## Bulbul v4 Flash voices Sage and the characters you practise with.
+- ## Sarvam Dictate turns spoken reflections into written notes.
+- ## Sarvam Translate (Mayura) handles short translations between languages.
 ## What you can learn
 
 - **Languages:** practise phrases and conversations for everyday situations. Sage can show romanized text to make unfamiliar scripts easier to read.
