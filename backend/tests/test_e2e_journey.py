@@ -151,6 +151,10 @@ async def test_anonymous_onboarding_loads_curriculum_and_gyms_for_same_learner(c
     assert saved.status_code == 200
     plan = await client.post("/api/plan", json={"domain": "mathematics", "topic": "quadratics", "goal": "Read graphs"})
     assert plan.status_code == 200
+    snapshot = plan.json()["curriculum_view"]
+    assert snapshot["curriculum"]["id"] == plan.json()["curriculum_id"]
+    assert len(snapshot["modules"]) == plan.json()["modules"] > 0
+    assert all("evaluation_config" not in assessment for assessment in snapshot["assessments"])
     curriculum, gyms = await asyncio.gather(client.get("/api/curriculum"), client.get("/api/gyms"))
     assert curriculum.json()["curriculum"]["id"] == plan.json()["curriculum_id"]
     assert gyms.json()["curriculum_id"] == plan.json()["curriculum_id"]

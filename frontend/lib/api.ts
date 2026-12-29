@@ -265,7 +265,7 @@ export const api = {
     },
     userId?: string,
   ) =>
-    request<Record<string, unknown>>(
+    request<Record<string, unknown> & { curriculum_view?: CurriculumResponse }>(
       '/api/plan',
       { method: 'POST', body: JSON.stringify(payload) },
       userId,
@@ -276,7 +276,7 @@ export const api = {
 
   /** Backend-generated curriculum with subtopics, objectives and mastery. */
   getCurriculum: (userId?: string) =>
-    request<CurriculumResponse>('/api/curriculum', undefined, userId),
+    request<CurriculumResponse>('/api/curriculum', { cache: 'no-store' }, userId),
 
   /** Mark an Academy module complete (updates mastery, never Gym badges). */
   completeModule: (moduleId: string, score?: number, userId?: string) =>
@@ -287,7 +287,7 @@ export const api = {
     ),
 
   /** Backend-generated Gym definitions, situations, progress and badges. */
-  getGyms: (userId?: string) => request<GymsResponse>('/api/gyms', undefined, userId),
+  getGyms: (userId?: string) => request<GymsResponse>('/api/gyms', { cache: 'no-store' }, userId),
 
   teacherTurn: (payload: TeacherTurnPayload, userId?: string) =>
     request<TeacherTurnResponse>(

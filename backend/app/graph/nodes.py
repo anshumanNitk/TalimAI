@@ -21,6 +21,7 @@ from app.schemas.agent_io import (
     LearningDesignerInput,
     TeacherTurnInput,
 )
+from app.services.curriculum_view import build_curriculum_view
 from app.services.learning_designer import LearningDesigner, LearningDesignerError
 from app.services.progression_service import ProgressionError, ProgressionService
 
@@ -118,6 +119,9 @@ class GraphNodes:
                 "kind": "learning_plan",
                 "curriculum_id": plan.curriculum.id,
                 "modules": len(plan.curriculum.modules),
+                "curriculum_view": build_curriculum_view(
+                    plan.curriculum, [], {assessment.id: assessment for assessment in plan.assessments}
+                ),
                 "assessments": len(plan.assessments),
                 "gyms": len(plan.gyms),
                 "situations": len(plan.situations),

@@ -10,7 +10,16 @@ const code = ts.transpileModule(source, {
 }).outputText
 const mod = { exports: {} }
 new Function('exports', 'require', 'module', code)(mod.exports, require, mod)
-const { retryOnce } = mod.exports
+const { isGeneratedCurriculum, retryOnce } = mod.exports
+
+test('uses the generated curriculum only when its id and module count match', () => {
+  const view = { curriculum: { id: 'new-plan' }, modules: [{ id: 'm1' }, { id: 'm2' }] }
+  assert.equal(isGeneratedCurriculum(view, 'new-plan', 2), true)
+  assert.equal(isGeneratedCurriculum(view, 'old-plan', 2), false)
+  assert.equal(isGeneratedCurriculum(view, 'new-plan', 1), false)
+  assert.equal(isGeneratedCurriculum(undefined, 'new-plan', 2), false)
+  assert.equal(isGeneratedCurriculum({ curriculum: { id: 'new-plan' }, modules: [] }, 'new-plan', 0), false)
+})
 
 test('transient plan or view failure is retried automatically', async () => {
   let calls = 0

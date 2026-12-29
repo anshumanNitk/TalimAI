@@ -13,11 +13,11 @@ import { GymRoundView } from '@/components/gym-round'
 import { MathsActivity } from '@/components/maths-activity'
 import { CodingActivity } from '@/components/coding-activity'
 import { GymSituationView } from '@/components/gym-situation'
-import { api, type CurriculumModule, type GymsResponse } from '@/lib/api'
+import { api, type CurriculumModule, type CurriculumResponse, type GymsResponse } from '@/lib/api'
 import { buildBackendWorld, clearedGymIds } from '@/lib/gym-adapter'
 import { LANGUAGES, getStoredLanguage } from '@/lib/language'
 import { isMicrophoneReady, releaseIdleMicrophone, subscribeMicrophoneReady } from '@/lib/voice'
-import { retryOnce } from '@/lib/plan-flow'
+import { isGeneratedCurriculum, retryOnce } from '@/lib/plan-flow'
 
 type Screen = 'onboarding' | 'generating' | 'curriculum' | 'classroom' | 'map' | 'gym'
 
@@ -85,6 +85,18 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
     setScreen('onboarding')
   }
 
+  function showCurriculum(res: CurriculumResponse) {
+    if (res.curriculum && res.modules.length) {
+      setBackendModules([...res.modules].sort((a, b) => a.order - b.order))
+      setCurriculumTopic(res.curriculum.topic)
+      setCurriculumGoal(res.curriculum.goal)
+    } else {
+      setBackendModules([])
+      setCurriculumTopic(undefined)
+      setCurriculumGoal(undefined)
+    }
+  }
+
   async function loadBackendCurriculum(expectedId?: string | null): Promise<boolean> {
     setCurriculumLoading(true)
     setCurriculumError(null)
@@ -96,15 +108,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
         }
         return result
       })
-      if (res.curriculum && res.modules.length) {
-        setBackendModules([...res.modules].sort((a, b) => a.order - b.order))
-        setCurriculumTopic(res.curriculum.topic)
-        setCurriculumGoal(res.curriculum.goal)
-      } else {
-        setBackendModules([])
-        setCurriculumTopic(undefined)
-        setCurriculumGoal(undefined)
-      }
+      showCurriculum(res)
       return true
     } catch (err) {
       setCurriculumError(err instanceof Error ? err.message : 'Could not load curriculum.')
@@ -208,7 +212,16 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
       if (!planId || !modules || !gyms) throw new Error('The generated plan was incomplete. Please try again.')
       planIdRef.current = planId
       planGymCountRef.current = gyms
-      const [curriculumReady, gymsReady] = await Promise.all([loadBackendCurriculum(planId), loadGyms(planId, gyms)])
+      let curriculumLoad: Promise<boolean>
+      if (isGeneratedCurriculum(res.curriculum_view, planId, modules)) {
+        showCurriculum(res.curriculum_view)
+        setCurriculumLoading(false)
+        curriculumLoad = Promise.resolve(true)
+      } else {
+        // Compatibility with older backends and incomplete responses.
+        curriculumLoad = loadBackendCurriculum(planId)
+      }
+      const [curriculumReady, gymsReady] = await Promise.all([curriculumLoad, loadGyms(planId, gyms)])
       if (curriculumReady && gymsReady) flashNotice(`Learning plan ready · ${modules} modules · ${gyms} gyms`)
       else flashNotice('Your plan was created, but part of it could not be loaded. Please retry.')
       // Move from the generating screen to the new curriculum.
