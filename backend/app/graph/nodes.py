@@ -102,6 +102,7 @@ class GraphNodes:
             original_problem_description=state.get("original_problem_description"),
             preferred_language=state.get("preferred_language") or "English",
             experience_level=state.get("experience_level"),
+            replace_existing=state.get("replace_existing", False),
         )
         try:
             async with self._session_factory() as session:

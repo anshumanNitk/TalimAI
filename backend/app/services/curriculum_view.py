@@ -52,6 +52,7 @@ def build_curriculum_view(
     curriculum: m.Curriculum,
     mastery: list[m.MasteryProgress],
     assessments: dict[str, m.Assessment],
+    completed_module_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Adapt a saved ``Curriculum`` into the Curriculum screen payload."""
     mastery_by_obj = {mp.learning_objective_id: mp for mp in mastery}
@@ -87,7 +88,11 @@ def build_curriculum_view(
 
         scores = [o["mastery_score"] for o in all_objectives]
         module_mastery = round(sum(scores) / len(scores), 4) if scores else 0.0
-        if all_objectives and all(o["mastery_status"] == "mastered" for o in all_objectives):
+        if mod.id in (completed_module_ids or set()) or (
+            not completed_module_ids
+            and all_objectives
+            and all(o["mastery_status"] == "mastered" for o in all_objectives)
+        ):
             status = "completed"
         elif any(o["mastery_status"] != "not_started" for o in all_objectives):
             status = "in_progress"

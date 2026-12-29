@@ -1,6 +1,7 @@
 # Talim
 
-### Learn it. Prove it. Use it.
+## Give me five minutes and you'll order coffee in Kannada tonight.
+Learn it. Prove it. Use it
 
 # Live Link
 **[Try Talim live](https://talim-ai-murex.vercel.app/)**
@@ -169,8 +170,8 @@ backend/
 
 ## Current prototype notes
 
-- The current frontend calls the demo reset endpoint when the Academy mounts. **It deletes all learner data in the configured database**, including other users' records. Use a disposable local database and do not use this behavior for a shared or production database.
-- Authentication is optional and disabled by default. Enabling it requires configuring a strong `AUTH_SECRET` and appropriate cookie settings; review the demo reset behavior before using authenticated or shared data.
+- Finishing onboarding starts a fresh learning path for that learner. The demo `/api/reset` endpoint still deletes **all** learner data in the configured database if explicitly called; do not expose it on a shared or production database.
+- Authentication is optional and disabled by default. Enabling it requires configuring a strong `AUTH_SECRET` and appropriate cookie settings; review the demo reset endpoint before using authenticated or shared data.
 - Some screens have local demo fallbacks. Coding validation is a static/demo check and does not execute learner code in an isolated runtime.
 - Generated content, transcription, speech and network latency depend on external services. Local transliteration fallbacks are approximate, and LangGraph checkpoints are in memory rather than durable conversation storage.
 

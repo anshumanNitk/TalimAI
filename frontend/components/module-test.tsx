@@ -98,7 +98,7 @@ function correctAnswerLabel(q: GeneratedQuestion): string {
 
 interface ModuleTestProps {
   onExit: () => void
-  onComplete: () => void
+  onComplete: () => void | Promise<void>
   onReviewLesson: () => void
   moduleId?: string | null
   moduleName?: string | null
@@ -112,6 +112,10 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
   const [answers, setAnswers] = useState<Record<number, string>>({})
   const [secondsLeft, setSecondsLeft] = useState(TEST_SECONDS)
   const [submitted, setSubmitted] = useState(false)
+  const [completionBusy, setCompletionBusy] = useState(false)
+  const [completionError, setCompletionError] = useState<string | null>(null)
+  const completionPromiseRef = useRef<Promise<void> | null>(null)
+  const completionSavedRef = useRef(false)
   const [recording, setRecording] = useState(false)
   const [voiceBusy, setVoiceBusy] = useState(false)
   const [voiceError, setVoiceError] = useState<string | null>(null)
@@ -190,6 +194,36 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
     setSecondsLeft(TEST_SECONDS)
     setSubmitted(false)
     setBackendScore(null)
+    setCompletionError(null)
+  }
+
+  function saveCompletion(): Promise<void> {
+    if (completionSavedRef.current) return Promise.resolve()
+    if (completionPromiseRef.current) return completionPromiseRef.current
+    setCompletionBusy(true)
+    setCompletionError(null)
+    const pending = Promise.resolve()
+      .then(() => onComplete())
+      .then(() => { completionSavedRef.current = true })
+      .catch((error: unknown) => {
+        setCompletionError('Could not save your completion. Please try again.')
+        throw error
+      })
+      .finally(() => {
+        completionPromiseRef.current = null
+        setCompletionBusy(false)
+      })
+    completionPromiseRef.current = pending
+    return pending
+  }
+
+  async function continueToCurriculum() {
+    try {
+      await saveCompletion()
+      onExit()
+    } catch {
+      // Leave the score screen open so the learner can retry saving.
+    }
   }
 
   /** Best-effort: submit the academy test to the backend for evaluation. */
@@ -239,6 +273,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
     recorderRef.current = null
     setSubmitted(true)
     submitToBackend()
+    if (passed) void saveCompletion().catch(() => {})
   }
 
   async function toggleSpeech() {
@@ -417,11 +452,11 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
             <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:justify-center">
               {passed ? (
                 <>
-                  <PixelButton size="lg" onClick={onComplete}>
-                    Continue to curriculum
+                  <PixelButton size="lg" onClick={() => void continueToCurriculum()} disabled={completionBusy}>
+                    {completionBusy ? 'Saving progress…' : 'Continue to curriculum'}
                     <ArrowRight className="size-3.5" aria-hidden="true" />
                   </PixelButton>
-                  <PixelButton variant="ghost" size="lg" onClick={resetTest}>
+                  <PixelButton variant="ghost" size="lg" onClick={resetTest} disabled={completionBusy}>
                     <RotateCcw className="size-3.5" aria-hidden="true" />
                     Retry test
                   </PixelButton>
@@ -438,6 +473,7 @@ export function ModuleTest({ onExit, onComplete, onReviewLesson, moduleId, modul
                 </>
               )}
             </div>
+            {completionError && <p role="alert" className="mt-3 text-center text-sm text-destructive">{completionError}</p>}
           </Panel>
         ) : (
           <Panel className="animate-rise w-full max-w-2xl p-5 md:p-8">

@@ -26,6 +26,7 @@ from app.schemas.learning_plan_draft import (
 )
 from app.services.playground_registry import all_capabilities
 from app.services.sarvam_service import SarvamService
+from app.services.reset_service import reset_generated_plan_data
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +78,12 @@ def _system_prompt(inp: LearningDesignerInput) -> str:
         "- EVERY subtopic MUST reference at least one objective key in objective_keys. "
         "Create the objectives list first, then reference those keys from subtopics, "
         "assessments, gyms and situations.\n"
+        "- Build a complete learning path, not just a single sample lesson: normally "
+        "include several sequential modules and several distinct practical Gyms. "
+        "Choose their counts based on the learner's goal and its complexity; they "
+        "do not have to match and there is no fixed count. Each Gym must contain "
+        "at least one playable situation. Use a single module or Gym only when the "
+        "learner's request is genuinely that narrow.\n"
         "- Situations are nested inside gyms; each situation carries its own assessment. "
         "Do not invent cross-reference keys for gyms, situations or assessments.\n"
         "- Academy assessments (stage='academy') test understanding of taught concepts. "
@@ -191,12 +198,23 @@ class LearningDesigner:
                     raise LearningDesignerError(
                         f"Unknown subtopic key '{sk}' in module '{mod.key}'."
                     )
+            module_subtopics = [sub_ids[sk] for sk in mod.subtopic_keys]
+            if not module_subtopics:
+                # Some model drafts omit the link entirely. Give the module an
+                # objective so its lesson and mastery can still progress.
+                sub = m.SubTopic(
+                    name=mod.name,
+                    description=mod.description,
+                    learning_objectives=[m.LearningObjective(description=mod.description or f"Understand {mod.name}")],
+                )
+                subtopics.append(sub)
+                module_subtopics = [sub.id]
             modules.append(
                 m.Module(
                     name=mod.name,
                     description=mod.description,
                     order=mod.order,
-                    subtopic_ids=[sub_ids[sk] for sk in mod.subtopic_keys],
+                    subtopic_ids=module_subtopics,
                 )
             )
 
@@ -211,6 +229,11 @@ class LearningDesigner:
                         subtopic_ids=[sub.id],
                     )
                 )
+
+        if not modules:
+            raise LearningDesignerError("The learning plan needs at least one module.")
+        if not draft.gyms or any(not gym.situations for gym in draft.gyms):
+            raise LearningDesignerError("The learning plan needs at least one Gym, and every Gym needs a situation.")
 
         # Helper to build an Assessment from a draft
         def _build_assessment(a: AssessmentDraft, where: str) -> m.Assessment:
@@ -520,6 +543,38 @@ class LearningDesigner:
         for attempt in range(max_attempts):
             try:
                 plan = self.build_plan(inp, draft)
+                # A one-item draft can be valid, but often reflects the model
+                # stopping at the minimum rather than designing a full path.
+                # Ask once for a fuller path; never discard a valid plan if the
+                # optional expansion fails or would reduce either count.
+                if len(plan.curriculum.modules) == 1 or len(plan.gyms) == 1:
+                    try:
+                        expanded = self._repair_draft(
+                            inp,
+                            draft,
+                            "The plan is very short. If the learner's goal warrants it, "
+                            "expand it into multiple sequential modules and multiple "
+                            "distinct playable Gyms; choose counts appropriate to the "
+                            "goal rather than using a fixed number. Keep all existing "
+                            "content, and keep a single item only for a genuinely narrow request.",
+                        )
+                        candidate = self.build_plan(inp, expanded)
+                        if (
+                            len(candidate.curriculum.modules) >= len(plan.curriculum.modules)
+                            and len(candidate.gyms) >= len(plan.gyms)
+                            and (
+                                len(candidate.curriculum.modules) > len(plan.curriculum.modules)
+                                or len(candidate.gyms) > len(plan.gyms)
+                            )
+                        ):
+                            plan = candidate
+                    except Exception as exc:  # noqa: BLE001 - expansion is optional
+                        logger.warning("learning_designer_expansion_failed error=%s", exc)
+                # Replace only after a complete plan has been validated, in the
+                # same transaction as persistence. A failed generation keeps
+                # the learner's current plan and progress intact.
+                if inp.replace_existing:
+                    await reset_generated_plan_data(session, inp.user_id)
                 await self.persist(session, inp.user_id, plan)
                 return plan
             except LearningDesignerError as exc:

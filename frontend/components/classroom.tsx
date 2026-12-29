@@ -294,7 +294,7 @@ function SageStage({ speaking }: { speaking: boolean }) {
 
 interface ClassroomProps {
   onExit: () => void
-  onModuleComplete: () => void
+  onModuleComplete: () => void | Promise<void>
   /** Backend module id to generate the lesson for. */
   moduleId?: string | null
   /** Backend module name (fallback when no id). */

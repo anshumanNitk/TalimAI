@@ -213,6 +213,7 @@ export interface ChampionshipView {
 }
 
 export interface GymsResponse {
+  curriculum_id?: string
   gyms: GymDefinitionView[]
   badges: unknown[]
   championship: ChampionshipView | null

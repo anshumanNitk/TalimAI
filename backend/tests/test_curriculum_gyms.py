@@ -191,6 +191,58 @@ async def test_module_complete_updates_mastery_not_gym_badges(client):
 
 
 @pytest.mark.asyncio
+async def test_objective_free_module_completion_unlocks_next_without_notes_completing_it(client):
+    c, factory = client
+    seeded = await _seed_curriculum(factory, "u1")
+    curriculum = seeded["curriculum"]
+    first = curriculum.modules[0]
+    first.subtopic_ids = []
+    second = m.Module(name="Next lesson", description="Continue", order=2, subtopic_ids=[curriculum.subtopics[0].id])
+    curriculum.modules.append(second)
+    async with factory() as session:
+        await repo.save_curriculum(session, "u1", curriculum)
+        await session.commit()
+
+    notes = await c.post(
+        "/api/lesson/notes",
+        json={"session_id": "s1", "module_id": first.id, "transcript": [{"role": "learner", "text": "A note"}]},
+        headers=_auth("u1"),
+    )
+    assert notes.status_code == 200
+    before = (await c.get("/api/curriculum", headers=_auth("u1"))).json()
+    assert [mod["status"] for mod in before["modules"]] == ["not_started", "not_started"]
+
+    response = await c.post(f"/api/curriculum/modules/{first.id}/complete", json={"score": 0.9}, headers=_auth("u1"))
+    assert response.status_code == 200
+    after = (await c.get("/api/curriculum", headers=_auth("u1"))).json()
+    assert [mod["status"] for mod in after["modules"]] == ["completed", "not_started"]
+    assert after["progress"]["completed_modules"] == [first.id]
+
+    # Retrying after an interrupted response must not duplicate completion.
+    assert (await c.post(f"/api/curriculum/modules/{first.id}/complete", json={"score": 0.9}, headers=_auth("u1"))).status_code == 200
+    async with factory() as session:
+        assert await repo.list_completed_module_ids(session, "u1") == {first.id}
+        assert await repo.list_completed_module_ids(session, "u2") == set()
+
+
+@pytest.mark.asyncio
+async def test_shared_objective_does_not_complete_the_next_module(client):
+    c, factory = client
+    seeded = await _seed_curriculum(factory, "u1")
+    curriculum = seeded["curriculum"]
+    first = curriculum.modules[0]
+    second = m.Module(name="Next lesson", description="Continue", order=2, subtopic_ids=first.subtopic_ids[:])
+    curriculum.modules.append(second)
+    async with factory() as session:
+        await repo.save_curriculum(session, "u1", curriculum)
+        await session.commit()
+    assert (await c.post(f"/api/curriculum/modules/{first.id}/complete", json={"score": 0.9}, headers=_auth("u1"))).status_code == 200
+    modules = (await c.get("/api/curriculum", headers=_auth("u1"))).json()["modules"]
+    assert modules[0]["status"] == "completed"
+    assert modules[1]["status"] != "completed"
+
+
+@pytest.mark.asyncio
 async def test_gyms_empty_when_no_curriculum(client):
     c, _ = client
     r = await c.get("/api/gyms", headers=_auth("u1"))

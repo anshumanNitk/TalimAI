@@ -39,7 +39,6 @@ from app.services.progression_service import ProgressionService
 from app.services.prism_service import get_prism_service
 from app.services.reset_service import (
     reset_all_data,
-    reset_generated_plan_data,
     reset_learner_data,
 )
 from app.services.translate_service import get_translate_service
@@ -354,12 +353,8 @@ async def translate_text(
 async def create_plan(
     body: PlanRequest,
     user_id: str = Depends(get_current_user_id),
-    db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Generate and persist a learning plan via the Learning Designer."""
-    if body.replace_existing:
-        await reset_generated_plan_data(db, user_id)
-        await db.commit()
     result = await run_event(
         SessionLocal,
         {
@@ -372,6 +367,7 @@ async def create_plan(
             "original_problem_description": body.original_problem_description,
             "experience_level": body.experience_level,
             "preferred_language": body.preferred_language,
+            "replace_existing": body.replace_existing,
         },
         thread_id=f"plan-{user_id}",
     )
@@ -414,13 +410,14 @@ async def get_curriculum_view(
         }
 
     mastery = await repo.list_mastery(db, user_id)
+    completed_modules = await repo.list_completed_module_ids(db, user_id)
     assessments: dict[str, m.Assessment] = {}
     for aid in curriculum.assessment_ids:
         definition = await repo.get_definition_for_user(db, user_id, aid)
         if definition and definition[0] == "assessment":
             assessments[aid] = m.Assessment.model_validate(definition[1])
 
-    return build_curriculum_view(curriculum, mastery, assessments)
+    return build_curriculum_view(curriculum, mastery, assessments, completed_modules)
 
 
 class ModuleCompleteBody(BaseModel):
@@ -446,6 +443,9 @@ async def complete_module(
     if module is None:
         raise HTTPException(status_code=404, detail="Module not found.")
 
+    if module_id in await repo.list_completed_module_ids(db, user_id):
+        return {"ok": True, "module_id": module_id, "objectives_updated": []}
+
     subtopics_by_id = {s.id: s for s in curriculum.subtopics}
     existing = {
         mp.learning_objective_id: mp for mp in await repo.list_mastery(db, user_id)
@@ -459,6 +459,8 @@ async def complete_module(
         if sub is None:
             continue
         for obj in sub.learning_objectives:
+            if obj.id in updated:
+                continue
             mp = existing.get(obj.id)
             if mp is None:
                 mp = m.MasteryProgress(
@@ -556,7 +558,7 @@ async def get_gyms_view(
             if asmt_def and asmt_def[0] == "assessment":
                 championship_assessment = m.Assessment.model_validate(asmt_def[1])
 
-    return build_gyms_view(
+    result = build_gyms_view(
         gyms,
         situations,
         assessments,
@@ -567,6 +569,8 @@ async def get_gyms_view(
         championship_situation,
         championship_assessment,
     )
+    result["curriculum_id"] = curriculum.id
+    return result
 
 
 # ---------------------------------------------------------------------------

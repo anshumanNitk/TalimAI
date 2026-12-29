@@ -17,11 +17,15 @@ import { api, type CurriculumModule, type GymsResponse } from '@/lib/api'
 import { buildBackendWorld, clearedGymIds } from '@/lib/gym-adapter'
 import { LANGUAGES, getStoredLanguage } from '@/lib/language'
 import { isMicrophoneReady, releaseIdleMicrophone, subscribeMicrophoneReady } from '@/lib/voice'
+import { retryOnce } from '@/lib/plan-flow'
 
 type Screen = 'onboarding' | 'generating' | 'curriculum' | 'classroom' | 'map' | 'gym'
 
 export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [screen, setScreen] = useState<Screen>('onboarding')
+  const [sessionStatus, setSessionStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [sessionAttempt, setSessionAttempt] = useState(0)
+  const sessionPromiseRef = useRef<Promise<unknown> | null>(null)
   const [switchingTrack, setSwitchingTrack] = useState(false)
   const [profile, setProfile] = useState<Profile>(DEFAULT_PROFILE)
   const [doneModules, setDoneModules] = useState<string[]>(INITIAL_DONE_MODULES)
@@ -33,7 +37,11 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [micReady, setMicReady] = useState(false)
   const [planBusy, setPlanBusy] = useState(false)
   const planBusyRef = useRef(false)
+  const planIdRef = useRef<string | null>(null)
+  const planGymCountRef = useRef<number | null>(null)
   const [backendModules, setBackendModules] = useState<CurriculumModule[]>([])
+  // Keep the lesson's module fixed even when completion unlocks the next one.
+  const [lessonModule, setLessonModule] = useState<CurriculumModule | null>(null)
   const [curriculumLoading, setCurriculumLoading] = useState(true)
   const [curriculumError, setCurriculumError] = useState<string | null>(null)
   const [curriculumTopic, setCurriculumTopic] = useState<string | undefined>(undefined)
@@ -77,11 +85,17 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
     setScreen('onboarding')
   }
 
-  async function loadBackendCurriculum() {
+  async function loadBackendCurriculum(expectedId?: string | null): Promise<boolean> {
     setCurriculumLoading(true)
     setCurriculumError(null)
     try {
-      const res = await api.getCurriculum()
+      const res = await retryOnce(async () => {
+        const result = await api.getCurriculum()
+        if (expectedId && (result.curriculum?.id !== expectedId || !result.modules.length)) {
+          throw new Error('Your new curriculum is not ready yet.')
+        }
+        return result
+      })
       if (res.curriculum && res.modules.length) {
         setBackendModules([...res.modules].sort((a, b) => a.order - b.order))
         setCurriculumTopic(res.curriculum.topic)
@@ -91,47 +105,64 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
         setCurriculumTopic(undefined)
         setCurriculumGoal(undefined)
       }
+      return true
     } catch (err) {
-      setBackendModules([])
       setCurriculumError(err instanceof Error ? err.message : 'Could not load curriculum.')
+      return false
     } finally {
       setCurriculumLoading(false)
     }
   }
 
-  async function loadGyms() {
+  async function loadGyms(expectedId?: string | null, expectedCount?: number | null): Promise<boolean> {
     setGymsLoading(true)
     setGymsError(null)
     try {
-      const res = await api.getGyms()
+      const res = await retryOnce(async () => {
+        const result = await api.getGyms()
+        if (expectedId && (
+          result.curriculum_id !== expectedId ||
+          !result.gyms.length ||
+          (expectedCount != null && result.gyms.length !== expectedCount) ||
+          result.gyms.some((gym) => !gym.situations.length || gym.situations.length !== gym.situation_ids.length || gym.situations.some((situation) => !situation.assessment))
+        )) {
+          throw new Error('Your new Gyms are not ready yet.')
+        }
+        return result
+      })
       setGymsData(res)
+      return true
     } catch (err) {
       setGymsData(null)
       setGymsError(err instanceof Error ? err.message : 'Could not load Gyms.')
+      return false
     } finally {
       setGymsLoading(false)
     }
   }
 
   useEffect(() => {
-    // Demo mode: wipe any learner data left from a previous page load so a
-    // refresh always starts clean and one browser never sees another's data.
-    void api
-      .resetDemo()
-      .catch(() => {
-        /* backend offline — nothing to reset */
-      })
-      .finally(() => {
-        void loadBackendCurriculum()
-        void loadGyms()
-      })
-  }, [])
+    // Establish the anonymous cookie before onboarding can make parallel
+    // requests. Otherwise those requests can create different learner IDs.
+    let cancelled = false
+    if (!sessionPromiseRef.current) sessionPromiseRef.current = retryOnce(() => api.me())
+    void sessionPromiseRef.current.then(
+      () => { if (!cancelled) setSessionStatus('ready') },
+      () => { if (!cancelled) setSessionStatus('error') },
+    )
+    return () => { cancelled = true }
+  }, [sessionAttempt])
 
   async function generatePlan(profileOverride?: Profile) {
     // Use a ref so a stale closure can never silently swallow the call.
     if (planBusyRef.current) return
     planBusyRef.current = true
     setPlanBusy(true)
+    setScreen('generating')
+    setCurriculumLoading(true)
+    setCurriculumError(null)
+    planIdRef.current = null
+    planGymCountRef.current = null
     const activeProfile = profileOverride ?? profile
     try {
       const domain =
@@ -155,24 +186,37 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           : activeProfile.track === 'maths'
             ? 'mathematics'
             : activeProfile.track)
-      const res = await api.createPlan({
-        domain,
-        topic,
-        goal: activeProfile.goal,
-        original_problem_id: activeProfile.originalProblemId,
-        original_problem_description: activeProfile.goal,
-        experience_level: activeProfile.level,
-        preferred_language: langCode,
-        replace_existing: true,
+      const res = await retryOnce(async () => {
+        const result = await api.createPlan({
+          domain,
+          topic,
+          goal: activeProfile.goal,
+          original_problem_id: activeProfile.originalProblemId,
+          original_problem_description: activeProfile.goal,
+          experience_level: activeProfile.level,
+          preferred_language: langCode,
+          replace_existing: true,
+        })
+        if (typeof result.curriculum_id !== 'string' || typeof result.modules !== 'number' || result.modules < 1 || typeof result.gyms !== 'number' || result.gyms < 1) {
+          throw new Error('The generated plan was incomplete. Please try again.')
+        }
+        return result
       })
       const modules = typeof res.modules === 'number' ? res.modules : 0
       const gyms = typeof res.gyms === 'number' ? res.gyms : 0
-      flashNotice(`Learning plan ready · ${modules} modules · ${gyms} gyms`)
-      await Promise.all([loadBackendCurriculum(), loadGyms()])
+      const planId = typeof res.curriculum_id === 'string' ? res.curriculum_id : null
+      if (!planId || !modules || !gyms) throw new Error('The generated plan was incomplete. Please try again.')
+      planIdRef.current = planId
+      planGymCountRef.current = gyms
+      const [curriculumReady, gymsReady] = await Promise.all([loadBackendCurriculum(planId), loadGyms(planId, gyms)])
+      if (curriculumReady && gymsReady) flashNotice(`Learning plan ready · ${modules} modules · ${gyms} gyms`)
+      else flashNotice('Your plan was created, but part of it could not be loaded. Please retry.')
       // Move from the generating screen to the new curriculum.
       setScreen('curriculum')
-    } catch {
-      flashNotice('Could not generate plan — is the backend running?')
+    } catch (err) {
+      setCurriculumLoading(false)
+      setCurriculumError(err instanceof Error ? err.message : 'Could not generate your plan.')
+      flashNotice('Could not generate your plan. Please try again.')
       // Leave the generating screen so the learner can retry.
       setScreen('curriculum')
     } finally {
@@ -186,27 +230,27 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
     flashNotice(`${note} · +${amount} XP`)
   }
 
-  function completeModule() {
+  async function completeModule() {
     // The module the learner just cleared is the first not-completed backend
     // module (the one the classroom was teaching). Use its real number/name in
     // the toast instead of a hardcoded "Module 04".
-    const currentModule = backendModules.find((m) => m.status !== 'completed')
+    const currentModule = lessonModule
     const moduleNumber = currentModule
       ? String(currentModule.order).padStart(2, '0')
       : '01'
     const moduleLabel = currentModule?.name ?? 'Module'
+    if (currentModule) {
+      // Only unlock the next module once the completed module is saved.
+      await api.completeModule(currentModule.id, 0.9)
+      setBackendModules((modules) => modules.map((mod) => mod.id === currentModule.id ? { ...mod, status: 'completed' } : mod))
+      await loadBackendCurriculum(planIdRef.current)
+    } else if (process.env.NEXT_PUBLIC_DEMO_MODE === 'true') {
+      setDoneModules((modules) => modules.includes('m04') ? modules : [...modules, 'm04'])
+    } else {
+      throw new Error('No current module was found. Please reopen your curriculum.')
+    }
     setXp((value) => value + MODULE_TEST_XP)
     flashNotice(`Module ${moduleNumber} · ${moduleLabel} cleared · +${MODULE_TEST_XP} XP`)
-    // Persist Academy completion in the backend (mastery only — never Gym badges).
-    if (currentModule) {
-      void api
-        .completeModule(currentModule.id, 0.9)
-        .then(() => loadBackendCurriculum())
-        .catch(() => {
-          /* backend offline — local state still reflects completion */
-        })
-    }
-    setScreen('curriculum')
   }
 
   function openMap(world: WorldId) {
@@ -267,6 +311,21 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const activeModule =
     backendModules.find((m) => m.status !== 'completed') ?? backendModules[0] ?? null
 
+  function startLesson(moduleId?: string) {
+    setLessonModule(backendModules.find((module) => module.id === moduleId) ?? activeModule)
+    setScreen('classroom')
+  }
+
+  if (sessionStatus !== 'ready') {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-background px-4 text-center">
+        <SageFace size="md" />
+        <p className="text-sm text-muted">{sessionStatus === 'loading' ? 'Connecting to Sage…' : 'Could not connect to Sage. Please check the backend and try again.'}</p>
+        {sessionStatus === 'error' && <PixelButton onClick={() => { sessionPromiseRef.current = null; setSessionStatus('loading'); setSessionAttempt((attempt) => attempt + 1) }}>Try again</PixelButton>}
+      </div>
+    )
+  }
+
   return (
     <>
       {screen === 'onboarding' && (
@@ -312,8 +371,10 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           profile={profile}
           doneModules={doneModules}
           xp={xp}
-          clearedGyms={clearedGyms}
-          onStartLesson={() => setScreen('classroom')}
+          clearedGyms={gymsData ? clearedGymIds(gymsData) : cleared[profile.track]}
+          gymCount={gymsData?.gyms.length}
+          openGymCount={gymsData?.gyms.filter((gym) => gym.unlocked).length}
+          onStartLesson={() => startLesson()}
           onOpenGymWorld={openGymWorldForTrack}
           onChangeTrack={openTrackPicker}
           onGeneratePlan={() => void generatePlan()}
@@ -321,8 +382,8 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           backendModules={backendModules}
           loading={curriculumLoading}
           error={curriculumError}
-          onRetry={() => void loadBackendCurriculum()}
-          onStartModule={() => setScreen('classroom')}
+          onRetry={() => planIdRef.current ? void loadBackendCurriculum(planIdRef.current) : void generatePlan()}
+          onStartModule={(moduleId) => startLesson(moduleId)}
           topic={curriculumTopic}
           goal={curriculumGoal}
         />
@@ -332,8 +393,8 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
         <Classroom
           onExit={() => setScreen('curriculum')}
           onModuleComplete={completeModule}
-          moduleId={activeModule?.id ?? null}
-          moduleName={activeModule?.name ?? null}
+          moduleId={lessonModule?.id ?? null}
+          moduleName={lessonModule?.name ?? null}
           isLanguageCourse={profile.track === 'kannada'}
         />
       )}
@@ -353,7 +414,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
           <GymMapState
             loading={gymsLoading}
             error={gymsError}
-            onRetry={() => void loadGyms()}
+            onRetry={() => void loadGyms(planIdRef.current, planGymCountRef.current)}
             onExit={leaveMap}
           />
         )
@@ -369,7 +430,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
               setScreen('map')
             }}
             onCleared={(id) => {
-              void loadGyms()
+              void loadGyms(planIdRef.current, planGymCountRef.current)
               clearGym(mapWorld, id)
             }}
           />

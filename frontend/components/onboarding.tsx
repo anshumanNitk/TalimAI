@@ -112,6 +112,8 @@ export function Onboarding({
   const [intentError, setIntentError] = useState<string | null>(null)
   const [chosenLanguage, setChosenLanguage] = useState<string | null>(null)
   const [chosenTopic, setChosenTopic] = useState<string | null>(null)
+  const [buildError, setBuildError] = useState<string | null>(null)
+  const [buildAttempt, setBuildAttempt] = useState(0)
   // Reveal Sage's line only after the matching audio has actually started.
   const [typingLine, setTypingLine] = useState('')
 
@@ -513,6 +515,7 @@ export function Onboarding({
   useEffect(() => {
     if (!building) return
     let cancelled = false
+    setBuildError(null)
     const finishBuild = setTimeout(
       () => {
         const profile: Profile = {
@@ -550,7 +553,8 @@ export function Onboarding({
             })
             profile.originalProblemId = saved.original_problem_id
           } catch {
-            /* backend may be offline during local UI work */
+            if (!cancelled) setBuildError('Could not save your choices. Please try again.')
+            return
           }
           if (!cancelled) onDoneRef.current(profile)
         })()
@@ -561,7 +565,7 @@ export function Onboarding({
       cancelled = true
       clearTimeout(finishBuild)
     }
-  }, [building, name, avatar, level, goal, originalProblem, track, speakLang, intentDomain, chosenTopic, chosenLanguage])
+  }, [building, name, avatar, level, goal, originalProblem, track, speakLang, intentDomain, chosenTopic, chosenLanguage, buildAttempt])
 
   function next() {
     setStep((s) => Math.min(s + 1, BEATS.length - 1))
@@ -980,18 +984,28 @@ export function Onboarding({
                   )}
 
                   {beat === 'build' && (
-                    <ul className="flex flex-col gap-2">
-                      {meta.buildLines.map((item, i) => (
-                        <li
-                          key={item}
-                          className="animate-rise flex items-center gap-2 font-mono text-[13px] text-muted"
-                          style={{ animationDelay: `${i * 520}ms` }}
-                        >
-                          <span className="size-2 shrink-0 bg-accent" aria-hidden="true" />
-                          {item}
-                        </li>
-                      ))}
-                    </ul>
+                    <div>
+                      <ul className="flex flex-col gap-2">
+                        {meta.buildLines.map((item, i) => (
+                          <li
+                            key={item}
+                            className="animate-rise flex items-center gap-2 font-mono text-[13px] text-muted"
+                            style={{ animationDelay: `${i * 520}ms` }}
+                          >
+                            <span className="size-2 shrink-0 bg-accent" aria-hidden="true" />
+                            {item}
+                          </li>
+                        ))}
+                      </ul>
+                      {buildError && (
+                        <div className="mt-3" role="alert">
+                          <p className="text-sm text-destructive">{buildError}</p>
+                          <button type="button" className="mt-2 border-2 border-primary px-3 py-2 text-sm text-primary" onClick={() => setBuildAttempt((attempt) => attempt + 1)}>
+                            Try again
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
               )}

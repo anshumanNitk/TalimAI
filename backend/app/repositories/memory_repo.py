@@ -545,3 +545,19 @@ async def save_learning_event(session: AsyncSession, event: m.LearningEvent) -> 
     session.add(row)
     await session.flush()
     return event
+
+
+async def list_completed_module_ids(session: AsyncSession, user_id: str) -> set[str]:
+    """Return explicit module completions, excluding lesson-note events."""
+    stmt = select(orm.LearningHistoryRow.data).where(
+        orm.LearningHistoryRow.user_id == user_id,
+        orm.LearningHistoryRow.kind == "learning_event",
+    )
+    rows = (await session.execute(stmt)).scalars().all()
+    return {
+        data["module_id"]
+        for data in rows
+        if data.get("event_type") == "module_completed"
+        and data.get("module_id")
+        and (data.get("details") or {}).get("kind") != "lesson_notes"
+    }

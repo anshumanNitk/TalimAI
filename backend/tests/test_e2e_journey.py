@@ -136,6 +136,27 @@ def _stub_teacher(monkeypatch):
     monkeypatch.setattr(Teacher, "respond", fake_respond)
 
 
+@pytest.mark.asyncio
+async def test_anonymous_onboarding_loads_curriculum_and_gyms_for_same_learner(client, monkeypatch):
+    """Bootstrapping the cookie keeps concurrent post-plan reads on one identity."""
+    import asyncio
+    from app.api import deps
+    from app.core.config import Settings
+
+    monkeypatch.setattr(deps, "get_settings", lambda: Settings(auth_enabled=False))
+    _stub_plan(monkeypatch)
+    assert (await client.get("/api/auth/me")).status_code == 200
+    assert client.cookies.get("talim_anon_id")
+    saved = await client.post("/api/onboarding", json={"name": "Asha", "track": "maths", "goal": "Read graphs"})
+    assert saved.status_code == 200
+    plan = await client.post("/api/plan", json={"domain": "mathematics", "topic": "quadratics", "goal": "Read graphs"})
+    assert plan.status_code == 200
+    curriculum, gyms = await asyncio.gather(client.get("/api/curriculum"), client.get("/api/gyms"))
+    assert curriculum.json()["curriculum"]["id"] == plan.json()["curriculum_id"]
+    assert gyms.json()["curriculum_id"] == plan.json()["curriculum_id"]
+    assert curriculum.json()["modules"] and gyms.json()["gyms"]
+
+
 def _stub_evaluator(monkeypatch, *, verdict="pass", percentage=80.0):
     async def fake_evaluate(self, session, inp):
         attempt = await self._get_attempt(session, inp.attempt_id)

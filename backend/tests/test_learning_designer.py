@@ -167,6 +167,145 @@ def test_domain_mismatch_rejected():
         designer.build_plan(_input("mathematics"), draft)
 
 
+def test_module_without_subtopics_gets_a_trackable_objective():
+    draft = _sample_draft()
+    draft.modules[0].subtopic_keys = []
+    plan = LearningDesigner().build_plan(_input(), draft)
+    module = plan.curriculum.modules[0]
+    subtopic = next(sub for sub in plan.curriculum.subtopics if sub.id == module.subtopic_ids[0])
+    assert subtopic.learning_objectives
+
+
+@pytest.mark.parametrize("missing", ["modules", "gyms", "situations"])
+def test_incomplete_plan_is_rejected_for_repair(missing):
+    draft = _sample_draft()
+    if missing == "modules":
+        draft.modules = []
+        draft.subtopics = []
+    elif missing == "gyms":
+        draft.gyms = []
+    else:
+        draft.gyms[0].situations = []
+    with pytest.raises(LearningDesignerError):
+        LearningDesigner().build_plan(_input(), draft)
+
+
+@pytest.mark.asyncio
+async def test_repair_adds_missing_gyms_before_persisting(session, monkeypatch):
+    designer = LearningDesigner()
+    incomplete = _sample_draft()
+    incomplete.gyms = []
+    monkeypatch.setattr(designer, "generate_draft", lambda inp: incomplete)
+    monkeypatch.setattr(designer, "_repair_draft", lambda inp, draft, error: _sample_draft())
+    plan = await designer.run(session, _input())
+    assert plan.curriculum.modules
+    assert plan.gyms and plan.gyms[0].situation_ids
+
+
+@pytest.mark.asyncio
+async def test_failed_replacement_rolls_back_previous_plan(session, monkeypatch):
+    designer = LearningDesigner()
+    original = designer.build_plan(_input(), _sample_draft())
+    await designer.persist(session, "u1", original)
+    await session.commit()
+    monkeypatch.setattr(designer, "generate_draft", lambda inp: _sample_draft())
+    monkeypatch.setattr(designer, "_repair_draft", lambda inp, draft, error: draft)
+
+    async def failing_persist(*args):
+        raise RuntimeError("database write failed")
+
+    monkeypatch.setattr(designer, "persist", failing_persist)
+    with pytest.raises(RuntimeError):
+        await designer.run(session, _input().model_copy(update={"replace_existing": True}))
+    await session.rollback()
+    loaded = await repo.get_latest_curriculum_for_user(session, "u1")
+    assert loaded and loaded.id == original.curriculum.id
+    assert await repo.get_definition_for_user(session, "u1", original.gyms[0].id)
+
+
+@pytest.mark.asyncio
+async def test_successful_replacement_stores_new_modules_and_gyms_together(session, monkeypatch):
+    designer = LearningDesigner()
+    original = designer.build_plan(_input(), _sample_draft())
+    await designer.persist(session, "u1", original)
+    await session.commit()
+    monkeypatch.setattr(designer, "generate_draft", lambda inp: _sample_draft())
+    monkeypatch.setattr(designer, "_repair_draft", lambda inp, draft, error: draft)
+    replacement = await designer.run(session, _input().model_copy(update={"replace_existing": True}))
+    await session.commit()
+    loaded = await repo.get_latest_curriculum_for_user(session, "u1")
+    assert loaded and loaded.id == replacement.curriculum.id
+    assert loaded.modules and loaded.gym_ids == [replacement.gyms[0].id]
+    assert await repo.get_definition_for_user(session, "u1", replacement.gyms[0].id)
+    assert await repo.get_definition_for_user(session, "u1", original.gyms[0].id) is None
+
+
+@pytest.mark.asyncio
+async def test_short_plan_is_expanded_without_fixed_counts(session, monkeypatch):
+    designer = LearningDesigner()
+    short = _sample_draft()
+    expanded = short.model_copy(deep=True)
+    expanded.modules.append(ModuleDraft(key="mod2", name="M2", description="Next", order=2, subtopic_keys=["sub1"]))
+    for order in (2, 3):
+        gym = expanded.gyms[0].model_copy(deep=True)
+        gym.order = order
+        gym.title = f"Gym {order}"
+        expanded.gyms.append(gym)
+    monkeypatch.setattr(designer, "generate_draft", lambda inp: short)
+    calls = []
+
+    def expand(inp, draft, error):
+        calls.append(error)
+        return expanded
+
+    monkeypatch.setattr(designer, "_repair_draft", expand)
+
+    plan = await designer.run(session, _input())
+    assert len(calls) == 1
+    assert len(plan.curriculum.modules) == 2
+    assert len(plan.gyms) == 3
+    assert len(plan.curriculum.gym_ids) == 3
+
+
+@pytest.mark.asyncio
+async def test_short_plan_kept_when_optional_expansion_fails(session, monkeypatch):
+    designer = LearningDesigner()
+    monkeypatch.setattr(designer, "generate_draft", lambda inp: _sample_draft())
+
+    def fail_expansion(inp, draft, error):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(designer, "_repair_draft", fail_expansion)
+
+    plan = await designer.run(session, _input())
+    assert len(plan.curriculum.modules) == 1
+    assert len(plan.gyms) == 1
+    assert await repo.get_latest_curriculum_for_user(session, "u1")
+
+
+@pytest.mark.asyncio
+async def test_complete_multi_item_plan_does_not_need_expansion(session, monkeypatch):
+    designer = LearningDesigner()
+    draft = _sample_draft()
+    draft.modules.append(ModuleDraft(key="mod2", name="M2", description="Next", order=2, subtopic_keys=["sub1"]))
+    second_gym = draft.gyms[0].model_copy(deep=True)
+    second_gym.order = 2
+    draft.gyms.append(second_gym)
+    monkeypatch.setattr(designer, "generate_draft", lambda inp: draft)
+    calls = []
+
+    def unexpected_expansion(*args):
+        calls.append(args)
+        return draft
+
+    monkeypatch.setattr(designer, "_repair_draft", unexpected_expansion)
+
+    plan = await designer.run(session, _input())
+    assert calls == []
+    assert len(plan.curriculum.modules) == 2
+    assert len(plan.gyms) == 2
+
+
 def test_wrong_stage_rejected():
     designer = LearningDesigner()
     draft = _sample_draft()

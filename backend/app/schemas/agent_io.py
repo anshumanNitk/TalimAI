@@ -37,6 +37,7 @@ class LearningDesignerInput(AppModel):
     original_problem_description: str | None = None
     preferred_language: str = "English"
     experience_level: str | None = None
+    replace_existing: bool = False
     available_playground_types: list[str] = Field(default_factory=list)
 
 

@@ -11,6 +11,8 @@ interface CurriculumProps {
   doneModules: string[]
   xp: number
   clearedGyms: string[]
+  gymCount?: number
+  openGymCount?: number
   onStartLesson: () => void
   onOpenGymWorld: () => void
   onChangeTrack: () => void
@@ -43,6 +45,8 @@ export function Curriculum({
   doneModules,
   xp,
   clearedGyms,
+  gymCount,
+  openGymCount,
   onStartLesson,
   onOpenGymWorld,
   onChangeTrack,
@@ -57,21 +61,22 @@ export function Curriculum({
   goal,
 }: CurriculumProps) {
   const hasBackend = Array.isArray(backendModules) && backendModules.length > 0
-  const active = MODULES.find((m) => !doneModules.includes(m.id))
+  const demoMode = process.env.NEXT_PUBLIC_DEMO_MODE === 'true'
+  const active = demoMode ? MODULES.find((m) => !doneModules.includes(m.id)) : undefined
   const lessonReady = active?.id === ACTIVE_MODULE_ID
-  const openGyms = GYMS.filter((g) => g.requires.every((r) => clearedGyms.includes(r))).length
+  const openGyms = openGymCount ?? (demoMode ? GYMS.filter((g) => g.requires.every((r) => clearedGyms.includes(r))).length : 0)
 
   const completedCount = hasBackend
     ? backendModules.filter((m) => m.status === 'completed').length
-    : doneModules.length
-  const totalCount = hasBackend ? backendModules.length : MODULES.length
+    : demoMode ? doneModules.length : 0
+  const totalCount = hasBackend ? backendModules.length : demoMode ? MODULES.length : 0
 
   return (
     <div className="min-h-dvh bg-background bg-dither">
       <header className="border-b-2 border-border bg-surface">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-5 md:px-8">
           <Logo />
-          <Tag className="hidden md:inline-flex">{topic ? topic : 'Kannada · Real life'}</Tag>
+          <Tag className="hidden md:inline-flex">{topic ?? 'Your learning path'}</Tag>
           <div className="flex items-center gap-2.5">
             {onGeneratePlan && (
               <PixelButton
@@ -107,12 +112,12 @@ export function Curriculum({
           <section className="min-w-0 flex-1" aria-labelledby="path-title">
             <SectionLabel>Your path</SectionLabel>
             <h1 id="path-title" className="mt-2 text-balance font-display text-2xl leading-snug text-foreground md:text-3xl">
-              {topic ? topic : 'Kannada for real life'}
+              {topic ?? 'Your learning path'}
             </h1>
             <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted">
               {hasBackend
                 ? goal || `${backendModules.length} modules. Sage teaches each one live on the board, then you prove it in a timed test and in the Gyms.`
-                : '6 modules. Sage teaches each one live on the board, then you prove it in a timed test and in the Gyms.'}
+                : 'Sage is preparing your modules and Gyms for your goal.'}
             </p>
 
             <div className="mt-7 flex items-center justify-between">
@@ -417,7 +422,7 @@ export function Curriculum({
             <div className="grid grid-cols-3 gap-3">
               <Stat icon={<Zap className="size-3.5 text-primary" aria-hidden="true" />} label="XP" value={String(xp)} />
               <Stat icon={<Flame className="size-3.5 text-destructive" aria-hidden="true" />} label="Streak" value="4d" />
-              <Stat icon={<MapIcon className="size-3.5 text-accent" aria-hidden="true" />} label="Gyms" value={`${clearedGyms.length}/4`} />
+              <Stat icon={<MapIcon className="size-3.5 text-accent" aria-hidden="true" />} label="Gyms" value={`${clearedGyms.length}/${gymCount ?? (demoMode ? GYMS.length : 0)}`} />
             </div>
 
             <Panel className="p-5">
