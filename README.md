@@ -1,258 +1,108 @@
-# Talim — Learn it. Prove it. Use it.
+# Talim
 
-> **Sarvam AI Year-End Hackathon 2026**
+### Learn it. Prove it. Use it.
 
-**Talim** (from the Hindi/Urdu *talīm* — "education") is a voice-first AI academy for people with a **short attention span**.
+# Live Link
+**[Try Talim live](https://talim-ai-murex.vercel.app/)**
 
-Nobody has forty minutes to watch a lecture. Talim doesn't ask for them. It teaches **one small skill at a time**, checks that you actually got it, then drops you into a real situation to prove it — and remembers exactly where you struggled.
+# Talim
 
----
+I built Talim because I wanted learning to feel less like sitting through a course and more like having a teacher to turn to when I'm stuck. It is a voice-first learning academy that helps you learn one useful concept, practise it, and put it to work in a situation that matters to you.
 
-## The problem
+Your teacher is **Sage**. Tell Sage what you want to learn and where you are starting from, and Talim builds a learning path around your goal. You can ask questions along the way, speak or type your answers, and take what you have learned into a Gym: a practical challenge designed to feel closer to real life.
 
-People don't fail to learn because they're lazy. They fail because:
+The name *Talim* comes from the Hindi and Urdu word for education. This project was built for the Sarvam AI Year-End Hackathon 2026.
 
-- **Attention is short.** A 40-minute video loses most people in the first 90 seconds.
-- **Courses are one-size-fits-all.** They don't know your level, your goal, or the real situation you're trying to handle.
-- **Watching ≠ doing.** You can nod along to a lesson and still freeze when it's your turn.
-- **Progress is invisible.** "I watched 12 videos" is not evidence that you can do anything.
+## What you can learn
 
-## The idea
+- **Languages:** practise phrases and conversations for everyday situations. Sage can show romanized text to make unfamiliar scripts easier to read.
+- **Maths:** explore ideas such as algebra, equations and graphs.
+- **Coding:** work through programming concepts, code and debugging exercises.
+- **Public speaking:** practise openings, presentations and handling questions.
 
-Talim is a **personal teacher that knows your limits** — and works inside them.
+Your journey starts with onboarding. Sage asks about your goal and experience, then a Learning Designer generates modules, objectives, assessments and Gyms. In the Academy, Sage teaches on a live board and answers doubts. In a Gym, you practise using the skill in a scenario. The broader journey also includes a Championship challenge and progress reporting.
 
-1. **Onboarding** — Sage (your teacher) gets to know you: your name, your level, and the *real-world situation* you want to handle. You can **talk to Sage** (mic on by default) or type.
-2. **Learning plan** — a Learning Designer agent turns your goal into a curriculum: modules, learning objectives, Academy tests, Gyms, and a final Championship built around *your* original problem.
-3. **Academy** — Sage teaches live on the board, one concept at a time, and **speaks** every line. Ask a doubt and Sage **pauses the lecture** and explains it out loud, in real time.
-4. **Gym village** — separate Gyms, each a practical situation (order food in Kannada, shape a parabola, debug a loop, give a project update). Clear a Gym and you earn its badge and unlock the next one.
-5. **Championship** — a harder, varied version of the real problem you described at onboarding.
-6. **Final report** — evidence-backed progress from baseline to final challenge.
+## How Talim is built
 
-**The core loop:** *Sage teaches → you pass the test → you use it in a real situation.*
-
----
-
-## What makes it different
-
-| Typical course | Talim |
-|---|---|
-| 40-minute videos | 1 concept, 1 board, 1 check |
-| Same path for everyone | Plan generated from *your* goal + original problem |
-| Passive watching | Live teaching + interactive tools + timed tests |
-| Text-only | **Voice-first** — Sage speaks, you speak |
-| "Completed" badge | Evidence-backed scorecards, mastery, misconceptions |
-| One generic quiz | Academy tests ≠ Gym challenges ≠ Championship |
-
-### The agent decides the tool — not the lesson
-
-Talim's Teacher agent chooses **whether** a learner-facing tool is useful, **which** one, and **when** to open/update/close it — from a validated registry (graph, equation solver, code panel, trace table, studios, gym activities). A plain-language question gets a plain-language answer; a "show me the curve" gets the graph. The model never emits UI code — only a validated tool ID + config.
-
----
-
-## Application
-
-### The journey
-
-```
-Onboarding → Learning Plan → Academy (teach + test) → Gym Village → Championship → Final Report
+```mermaid
+flowchart TB
+    User["Learner: speak or type"] --> Browser["Next.js frontend<br/>Onboarding · Academy · Gyms"]
+    Browser -- "HTTP: profiles, plans, lessons, attempts" --> API["FastAPI backend"]
+    Browser -- "WebSocket: audio and live transcripts" --> Voice["Voice routes"]
+    API -- "plan, teacher turn, assessment" --> Graph["LangGraph controller<br/>load context and route event"]
+    Graph --> Designer["Learning Designer<br/>build and validate plans"]
+    Graph --> Teacher["Teacher / Sage<br/>responses and tool requests"]
+    Graph --> Evaluator["Evaluator<br/>validate and score attempts"]
+    Evaluator --> Progression["Progression service<br/>mastery, badges, unlocks"]
+    API -- "lesson and test generation" --> Teacher
+    Designer & Teacher & Evaluator --> Chat["Sarvam 105B<br/>structured generation"]
+    Voice --> Speech["Sarvam Saaras v4<br/>speech-to-text"]
+    Voice --> TTS["Sarvam Bulbul v4 Flash<br/>text-to-speech"]
+    API & Graph & Progression --> Data["SQLAlchemy repositories<br/>SQLite or PostgreSQL"]
 ```
 
-### Tracks
+The controller routes each product event to the appropriate role. The Learning Designer generates and validates a structured plan; Sage uses the learner's context to teach and can request a validated UI tool; and the Evaluator produces a scorecard for submitted attempts. Progression is handled by backend rules rather than by the model deciding to award badges or unlock challenges.
 
-- **Kannada** — spoken language, real situations (auto stand, darshini, silk market)
-- **Maths** — graphs & equations (quadratics, simultaneous equations)
-- **Coding** — logic & code (loops, bugs, tracing, shipping a function)
-- **Public Speaking** — openings, project updates, handling tough questions
+For voice input, the browser captures audio and streams it through the backend to Saaras. Partial transcripts can appear while you speak, and speech detection finishes the turn after a pause. Sage's speech is streamed back from Bulbul, with a complete-file fallback. The Sarvam API key stays on the backend.
 
-### Voice
+The frontend is built with Next.js, React, TypeScript and Tailwind CSS. The backend uses FastAPI, LangGraph, Pydantic and SQLAlchemy. SQLite is the default for local development; a PostgreSQL URL can be configured for other environments.
 
-- **Mic on by default** in onboarding — have a conversation with Sage, or type.
-- **Sage speaks** every lesson line and every doubt answer (Bulbul v4 Flash).
-- **Ask a doubt** → the lecture pauses, Sage answers **out loud**, then you resume.
-- **Language selector** — English by default; pick a language and the models understand and reply in it (you're being tested on it).
+## Run it locally
 
-### Memory that actually remembers
+You will need:
 
-Talim tracks a full learner memory (Pydantic v2 + PostgreSQL):
+- Node.js 24 and Corepack with pnpm (the project specifies pnpm 12.3.4).
+- Python 3.11 or newer.
+- A [Sarvam API key](https://dashboard.sarvam.ai/) with access to the chat and voice services used by the app.
+- A browser with microphone permission for voice features. `localhost` is suitable for local microphone access.
 
-- **Definitions** — curriculum, assessments, gyms, situations, badges
-- **Learner records** — attempts, scorecards, mistakes, evidence, mastery, misconceptions, badges
-- **Current state** — where you are right now (module, gym, situation, active playground)
+### 1. Get the project and configure the backend
 
-A scorecard records *one* result. Mastery aggregates evidence across attempts. A mistake belongs to an attempt; a misconception is a recurring misunderstanding. Hints and retries are tracked so **independent** performance is distinguishable from **assisted** performance.
+Clone the repository and enter its root:
 
----
-
-## Tech stack
-
-| Layer | Technology |
-|---|---|
-| **Frontend** | Next.js 16 (App Router), React 19, TypeScript 5.7, Tailwind CSS v4, Lucide icons, pixel-art UI kit |
-| **API backend** | FastAPI, Uvicorn, Pydantic v2 |
-| **Main LLM** | Sarvam **`sarvam-105b`** via `langchain-sarvam` (`ChatSarvam`) |
-| **Speech-to-text** | Sarvam **Saaras v4** (`saaras:v4`) |
-| **Text-to-speech** | Sarvam **Bulbul v4 Flash** (`bulbul:v4-flash`) |
-| **Orchestration** | LangGraph (explicit workflow, bounded tool loop, checkpointed threads) |
-| **Database** | PostgreSQL (SQLAlchemy async + asyncpg), Alembic migrations, JSONB; SQLite fallback for local dev |
-| **Validation** | Pydantic v2 (canonical memory + agent I/O + UI-action contracts) |
-| **Testing** | pytest, pytest-asyncio, httpx |
-
-> **No secrets in the browser.** The Sarvam API key lives only on the backend, read from the environment (`SARVAM_API_KEY`).
-
----
-
-## Agent architecture
-
-Talim uses **three logical AI roles** and **one deterministic controller**. Agents never call each other freely — the controller routes each product event to the right role.
-
-```
-                    ┌─────────────────────────────┐
-                    │   Talim Frontend (Next.js)  │
-                    └──────────────┬──────────────┘
-                                   │ REST
-                    ┌──────────────▼──────────────┐
-                    │      FastAPI Backend        │
-                    └──────────────┬──────────────┘
-                                   │
-                    ┌──────────────▼──────────────┐
-                    │   LangGraph Orchestrator    │
-                    │  load context → route event │
-                    └───┬──────────┬──────────┬───┘
-                        │          │          │
-              ┌─────────▼──┐  ┌────▼─────┐  ┌─▼──────────┐
-              │  Learning  │  │ Teacher  │  │ Evaluator  │
-              │  Designer  │  │  (Sage)  │  │            │
-              └─────┬──────┘  └────┬─────┘  └─────┬──────┘
-                    │              │              │
-              ┌─────▼──────┐  ┌────▼─────┐  ┌─────▼──────┐
-              │  Learning  │  │ Teaching │  │ Evaluation │
-              │   tools    │  │  tools   │  │   tools    │
-              └─────┬──────┘  └────┬─────┘  └─────┬──────┘
-                    └──────────────┼──────────────┘
-                                   │
-                    ┌──────────────▼──────────────┐
-                    │  Sarvam 105B (chat + tools  │
-                    │  + structured output)       │
-                    └──────────────┬──────────────┘
-                                   │
-                    ┌──────────────▼──────────────┐
-                    │         PostgreSQL          │
-                    └─────────────────────────────┘
+```bash
+git clone https://github.com/anshumanNitk/TalimAI.git
+cd TalimAI
 ```
 
-### 1. Application Controller (deterministic — not an LLM)
+Create `backend/.env` using the example as a guide. Add your own key; do not commit this file or put the key in frontend environment variables.
 
-- Resolves the trusted learner identity (never model-chosen)
-- Loads learner memory from PostgreSQL
-- Routes the event: `plan` → Learning Designer, `teacher_turn` → Teacher, `assessment_submitted` → Evaluator
-- Validates every agent output against Pydantic contracts
-- Runs the **deterministic progression service** (badges, unlocks, championship gating)
-- Enforces a **bounded tool loop** (max 3 iterations)
-
-### 2. Learning Designer
-
-Turns the learner's profile + original problem into a structured plan:
-
-- `Curriculum` (modules, subtopics, learning objectives)
-- Academy `Assessment`s (`stage="academy"`)
-- `GymDefinition`s + `Situation`s with supported `PlaygroundConfig` templates
-- Badges and a `ChampionshipMemory` linked to the original problem
-
-Uses a **nested draft schema** (situations inside gyms) so the model doesn't have to invent cross-reference keys; the service flattens it into canonical models and validates every reference. A bounded repair loop fixes inconsistent drafts.
-
-### 3. Teacher / Sage
-
-One consistent teaching identity across onboarding, Academy, Gym and Championship:
-
-- Stage-aware instructions (teaching vs. assessment vs. gym roleplay)
-- Contextual tool registry — the model chooses **no tool, one tool, or none**
-- Answers doubts, explains scorecards, presents the Championship
-- **Never** finalises scores, sets pass/fail, unlocks Gyms or awards badges
-
-### 4. Evaluator
-
-Invoked only when an attempt is submitted:
-
-1. Runs **deterministic validators first** (MCQ, numeric, math expression, coding static check, speech transcript)
-2. Asks Sarvam for a structured `ScoreCard` using the rubric + evidence
-3. Validates score bounds, criterion/item references, and recomputes the verdict from `pass_score`
-4. Persists the scorecard, links the attempt, updates mastery, records misconceptions
-
-> Coding validation is a **static/demo check** (`executed: false`) — no model-generated code is executed in the API process.
-
-### Deterministic progression (no LLM)
-
-- Academy pass → updates progress, **never** awards a Gym badge
-- Gym pass → clears the Gym, awards its badge **exactly once** (DB unique constraint), unlocks the next Gym
-- Championship unlocks only when all curriculum Gyms are cleared
-- Final report compares baseline vs. Championship
-
-### Backend tools vs. frontend tools
-
-Two separate systems, deliberately:
-
-- **Backend tools** — typed Python functions the agents call (read/write learner memory via repositories, never raw SQL)
-- **Frontend tools** — validated UI capabilities (`lesson.graph`, `lesson.solve`, `lesson.code`, `lesson.trace`, `studio.maths`, `studio.coding`, `gym.*`, `assessment.academy_module_test`) that the Teacher may request; the backend validates domain/stage/assessment policy and returns a typed `UIAction`
-
----
-
-## Project structure
-
-```
-talimAI/
-├── frontend/                 # Next.js app (approved pixel-art UI)
-│   ├── app/                  # routes: /, /academy
-│   ├── components/           # onboarding, classroom, gym, studios, module test…
-│   ├── lib/                  # api client, voice, language, lesson/gym data
-│   └── public/               # Sage, avatars, scenes, portraits
-├── backend/
-│   ├── app/
-│   │   ├── api/              # FastAPI routes + trusted user dependency
-│   │   ├── agents/           # teacher.py, evaluator.py
-│   │   ├── graph/            # LangGraph state, nodes, workflow
-│   │   ├── services/         # learning_designer, playground_registry,
-│   │   │                     # progression, sarvam, voice, validators
-│   │   ├── schemas/          # canonical memory + agent I/O + UI actions
-│   │   ├── repositories/     # typed DB access
-│   │   ├── db/               # SQLAlchemy models, session
-│   │   └── tools/            # memory tools for agents
-│   ├── migrations/           # Alembic
-│   ├── scripts/              # Sarvam smoke tests
-│   └── tests/                # 110 tests (unit + live)
-├── learner_memory_architecture.md
-└── README.md
+```dotenv
+# backend/.env
+SARVAM_API_KEY=your_sarvam_api_key
 ```
 
----
+The app also reads a root `.env`. For local development, you do not need a separate database server: the default database is `backend/talim.db`. See [`backend/.env.example`](backend/.env.example) for optional database, authentication, CORS and cookie settings.
 
-## Running locally
+### 2. Start the backend
 
-### Prerequisites
+In a terminal, from the repository root:
 
-- Node.js 24 + Corepack (pnpm 12.3.4)
-- Python 3.11+ (tested on 3.14)
-- A Sarvam API key
+**Windows PowerShell**
 
-### 1. Environment
-
-Create `.env` at the repo root (never commit it):
-
-```env
-SARVAM_API_KEY=your_key_here
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 2. Backend
+**macOS / Linux**
 
 ```bash
 cd backend
-python -m venv .venv
-.venv\Scripts\activate          # Windows
-pip install -r requirements.txt
-python -m alembic upgrade head  # creates the local SQLite DB
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m alembic upgrade head
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### 3. Frontend
+Leave this terminal running. Visit [http://localhost:8000/health](http://localhost:8000/health) to check the API and whether a Sarvam key is configured. Interactive API documentation is available at [http://localhost:8000/docs](http://localhost:8000/docs).
+
+### 3. Start the frontend
+
+Open a second terminal in the repository root:
 
 ```bash
 cd frontend
@@ -260,51 +110,70 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm dev
 ```
 
-Open **http://localhost:3000**.
+Open [http://localhost:3000](http://localhost:3000), then enter the Academy. Keep both terminals running. If your Node installation does not include Corepack, install it with `npm install --global corepack` before running the commands above.
 
-### Tests
+For a local browser on `localhost` or `127.0.0.1`, the frontend normally connects to the same hostname on port `8000`. You can explicitly set the backend in `frontend/.env.local` if needed:
+
+```dotenv
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+```
+
+Restart the frontend after changing this value. The provided [`frontend/.env.example`](frontend/.env.example) points to the deployed backend, so change it to the local URL if you copy it for local development. The URL is public configuration, not a place for credentials. Use the same hostname for the frontend and backend when possible so session cookies work as expected.
+
+### 4. Try a lesson
+
+1. Enter your name, choose a subject and tell Sage your goal.
+2. Wait for the new learning plan, then open an Academy module.
+3. Tap the microphone and allow access when prompted. Speak when the app shows that it is listening; the turn finishes after a pause. Typing is available too.
+4. Ask a doubt or try a Gym after the lesson.
+
+Microphone permission, device startup and network connections can affect response time. After a successful voice turn, Talim keeps the microphone track disabled and disconnected for up to 20 seconds so a follow-up can start sooner. No audio is captured or sent during this pause. You can release it immediately with **Release mic**; it is also released when the page is hidden or closed. Live voice requires a backend deployment that supports WebSockets; browser and server connections to Sarvam also require network access.
+
+## Tests
+
+Run the backend tests that do not call the live Sarvam API:
 
 ```bash
 cd backend
-python -m pytest -q
+python -m pytest -q -m "not live"
 ```
 
+Use the virtual environment's Python executable shown above if it is not activated. Tests marked `live` call Sarvam and need a working API key and network access.
+
+For the frontend microphone buffering check and TypeScript validation:
+
+```bash
+cd frontend
+node --test tests/live-voice.test.cjs
+corepack pnpm exec tsc --noEmit
+```
+
+## Project map
+
+```text
+frontend/
+  app/                 Pages and routes
+  components/          Onboarding, lessons, tests and Gyms
+  lib/                 API client, voice helpers and shared data
+  public/              Images and other static assets
+backend/
+  app/api/             HTTP and WebSocket routes
+  app/agents/          Sage and the Evaluator
+  app/graph/           LangGraph controller and state
+  app/services/        Learning Designer, voice and progression
+  app/repositories/    Learner data access
+  app/schemas/         Pydantic contracts
+  migrations/          Alembic database migrations
+  tests/               Backend tests, including optional live checks
+```
+
+## Current prototype notes
+
+- The current frontend calls the demo reset endpoint when the Academy mounts. **It deletes all learner data in the configured database**, including other users' records. Use a disposable local database and do not use this behavior for a shared or production database.
+- Authentication is optional and disabled by default. Enabling it requires configuring a strong `AUTH_SECRET` and appropriate cookie settings; review the demo reset behavior before using authenticated or shared data.
+- Some screens have local demo fallbacks. Coding validation is a static/demo check and does not execute learner code in an isolated runtime.
+- Generated content, transcription, speech and network latency depend on external services. Local transliteration fallbacks are approximate, and LangGraph checkpoints are in memory rather than durable conversation storage.
+
 ---
 
-## API surface
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `POST` | `/api/onboarding` | Save profile + original problem |
-| `GET` | `/api/profile` | Load profile + original problem |
-| `POST` | `/api/plan` | Generate a learning plan (Learning Designer) |
-| `GET` | `/api/plan` | Load the latest curriculum |
-| `POST` | `/api/teacher/turn` | One Teacher turn (LangGraph) |
-| `POST` | `/api/lesson` | Generate a live lesson |
-| `POST` | `/api/attempts` | Create an assessment attempt |
-| `POST` | `/api/attempts/{id}/submit` | Submit → evaluate → progress |
-| `GET` | `/api/attempts/{id}/scorecard` | Fetch a scorecard |
-| `GET` | `/api/progress` | Gyms, badges, mastery, championship |
-| `GET` | `/api/championship/report` | Baseline vs. final comparison |
-| `POST` | `/api/voice/transcribe` | Saaras v4 speech-to-text |
-| `POST` | `/api/voice/speak` | Bulbul v4 Flash text-to-speech |
-| `GET` | `/api/voice/audio/{id}` | Serve generated audio |
-
----
-
-## Status & honest notes
-
-- **110 backend tests passing** (unit + live Sarvam calls), frontend builds clean.
-- **Auth is a placeholder** (`X-User-Id` header / demo learner) — real auth is future work.
-- **PostgreSQL** is the production target; local dev uses a SQLite fallback (`DATABASE_URL` switches it).
-- **Coding "run"** is a static/demo check, not real sandboxed execution.
-- **LangGraph checkpoints** are in-memory (`MemorySaver`); learner memory always lives in PostgreSQL.
-- Some frontend screens still use local demo content as a fallback when the backend is offline.
-
----
-
-## Built for the Sarvam AI Year-End Hackathon
-
-Talim is a bet that **the future of learning is a conversation, not a curriculum** — a teacher that speaks your language, notices when you're lost, pauses to explain, and makes you prove it in the real world.
-
-*Learn it. Prove it. Use it.*
+Talim is an experiment in making learning feel more personal: a teacher you can talk to, a path built around your goal, and a place to practise what you learn.

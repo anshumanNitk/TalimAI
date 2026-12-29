@@ -20,6 +20,79 @@ export interface LiveVoice {
   cancel: () => void
 }
 
+// After a learner has explicitly used the mic, keep its track disabled and
+// disconnected briefly so a follow-up turn can reuse the open device. No
+// audio is captured or sent while the track is disabled.
+const MIC_READY_MS = 20_000
+let idleMicrophone: MediaStream | null = null
+let idleMicrophoneTimer: ReturnType<typeof setTimeout> | null = null
+let idleEventsInstalled = false
+const micReadyListeners = new Set<() => void>()
+
+function notifyMicReady() {
+  micReadyListeners.forEach((listener) => listener())
+}
+
+export function isMicrophoneReady(): boolean {
+  return idleMicrophone !== null
+}
+
+export function subscribeMicrophoneReady(listener: () => void): () => void {
+  micReadyListeners.add(listener)
+  return () => { micReadyListeners.delete(listener) }
+}
+
+/** Release the disabled, idle device; active recording has its own cleanup. */
+export function releaseIdleMicrophone(): void {
+  if (idleMicrophoneTimer) clearTimeout(idleMicrophoneTimer)
+  idleMicrophoneTimer = null
+  const previous = idleMicrophone
+  idleMicrophone = null
+  previous?.getTracks().forEach((track) => track.stop())
+  if (previous) notifyMicReady()
+}
+
+function keepMicrophoneReady(stream: MediaStream): void {
+  if (
+    !stream.getTracks().some((track) => track.readyState === 'live') ||
+    (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+  ) {
+    stream.getTracks().forEach((track) => track.stop())
+    return
+  }
+  releaseIdleMicrophone()
+  stream.getTracks().forEach((track) => { track.enabled = false })
+  idleMicrophone = stream
+  idleMicrophoneTimer = setTimeout(releaseIdleMicrophone, MIC_READY_MS)
+  if (!idleEventsInstalled && typeof document !== 'undefined') {
+    idleEventsInstalled = true
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') releaseIdleMicrophone()
+    })
+    window.addEventListener('pagehide', releaseIdleMicrophone)
+  }
+  notifyMicReady()
+}
+
+function acquireMicrophone(): Promise<MediaStream> {
+  if (idleMicrophone) {
+    const stream = idleMicrophone
+    const tracks = stream.getTracks()
+    if (tracks.length > 0 && tracks.every((track) => track.readyState === 'live')) {
+      if (idleMicrophoneTimer) clearTimeout(idleMicrophoneTimer)
+      idleMicrophoneTimer = null
+      idleMicrophone = null
+      tracks.forEach((track) => { track.enabled = true })
+      notifyMicReady()
+      return Promise.resolve(stream)
+    }
+    releaseIdleMicrophone()
+  }
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  })
+}
+
 /** Capture one utterance, showing partial words as Saaras receives audio. */
 export async function startLiveVoice(options: {
   languageCode?: string
@@ -42,10 +115,14 @@ export async function startLiveVoice(options: {
   let timeout: ReturnType<typeof setTimeout> | null = null
   let ready = false
   const pendingAudio: ArrayBuffer[] = []
-  const cleanup = () => {
+  const cleanup = (keepReady = false) => {
     if (timeout) clearTimeout(timeout)
     processor?.disconnect()
-    stream?.getTracks().forEach((track) => track.stop())
+    if (stream) {
+      if (keepReady) keepMicrophoneReady(stream)
+      else stream.getTracks().forEach((track) => track.stop())
+      stream = null
+    }
     if (context && context.state !== 'closed') void context.close()
     socket?.close()
   }
@@ -58,6 +135,10 @@ export async function startLiveVoice(options: {
     socket = new WebSocket(`${wsBase()}/api/voice/listen`)
     const ws = socket
     const audioContext = context
+    // Resume while the microphone permission/device is being acquired. Calling
+    // this directly from the tap also keeps the browser's user activation.
+    const audioReady = audioContext.resume()
+    void audioReady.catch(() => {})
     const connection = new Promise<void>((resolve, reject) => {
       const setupTimeout = setTimeout(() => reject(new Error('Live voice connection timed out.')), 12000)
       options.signal?.addEventListener('abort', () => {
@@ -88,7 +169,7 @@ export async function startLiveVoice(options: {
         } else if (message.event === 'transcript.final') {
           if (stopped) return
           stopped = true
-          cleanup()
+          cleanup(true)
           options.onFinal(message.text || '')
         } else if (message.event === 'error') {
           const error = new Error(message.message || 'Live transcription failed.')
@@ -100,7 +181,7 @@ export async function startLiveVoice(options: {
           }
         } else if (message.event === 'session.end' && !stopped) {
           stopped = true
-          cleanup()
+          cleanup(true)
           options.onFinal('')
         }
       }
@@ -117,14 +198,14 @@ export async function startLiveVoice(options: {
     // The permission dialog may remain open longer than the network timeout.
     // Mark early rejection handled; it is still reported when awaited below.
     void connection.catch(() => {})
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    })
+    stream = await acquireMicrophone()
     if (stopped || options.signal?.aborted) throw new DOMException('Voice capture cancelled.', 'AbortError')
-    await audioContext.resume()
+    await audioReady
     if (stopped || options.signal?.aborted) throw new DOMException('Voice capture cancelled.', 'AbortError')
     const input = audioContext.createMediaStreamSource(stream)
-    processor = audioContext.createScriptProcessor(4096, 1, 1)
+    // Smaller chunks reach the recognizer sooner and reduce the delay before
+    // the first captured speech is available.
+    processor = audioContext.createScriptProcessor(1024, 1, 1)
     processor.onaudioprocess = (event) => {
       if (stopped || manualStop) return
       const samples = event.inputBuffer.getChannelData(0)

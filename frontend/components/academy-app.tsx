@@ -16,6 +16,7 @@ import { GymSituationView } from '@/components/gym-situation'
 import { api, type CurriculumModule, type GymsResponse } from '@/lib/api'
 import { buildBackendWorld, clearedGymIds } from '@/lib/gym-adapter'
 import { LANGUAGES, getStoredLanguage } from '@/lib/language'
+import { isMicrophoneReady, releaseIdleMicrophone, subscribeMicrophoneReady } from '@/lib/voice'
 
 type Screen = 'onboarding' | 'generating' | 'curriculum' | 'classroom' | 'map' | 'gym'
 
@@ -29,6 +30,7 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const [activeGymId, setActiveGymId] = useState<string | null>(null)
   const [xp, setXp] = useState(320)
   const [notice, setNotice] = useState<string | null>(null)
+  const [micReady, setMicReady] = useState(false)
   const [planBusy, setPlanBusy] = useState(false)
   const planBusyRef = useRef(false)
   const [backendModules, setBackendModules] = useState<CurriculumModule[]>([])
@@ -42,7 +44,11 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(() => {
+    const unsubscribe = subscribeMicrophoneReady(() => setMicReady(isMicrophoneReady()))
+    setMicReady(isMicrophoneReady())
     return () => {
+      unsubscribe()
+      releaseIdleMicrophone()
       if (noticeTimer.current) clearTimeout(noticeTimer.current)
     }
   }, [])
@@ -408,6 +414,15 @@ export function AcademyApp({ initialTrack }: { initialTrack?: TrackId } = {}) {
             onCleared={(id) => clearGym('coding', id)}
           />
         ) : null
+      )}
+
+      {micReady && (
+        <div role="status" className="fixed right-3 bottom-3 z-[60] flex items-center gap-2 border-2 border-border-strong bg-surface px-3 py-2 text-xs text-muted pixel-shadow-sm">
+          <span>Mic ready for 20 seconds · paused</span>
+          <button type="button" onClick={releaseIdleMicrophone} className="text-primary underline">
+            Release mic
+          </button>
+        </div>
       )}
 
       {notice && (
